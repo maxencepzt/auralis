@@ -15,13 +15,14 @@ struct Params {
     ppp: f32,
     // Points per curve (>= 2).
     n: u32,
-    // Highest point (smallest y) of the live curve: where the fill gradient starts.
+    // Highest point (smallest y) of the live / compare curve: where its fill gradient starts.
     fill_top: f32,
-    // live, peak, reference (gamma, straight alpha).
-    colors: array<vec4<f32>, 3>,
+    fill_top_compare: f32,
+    // live, peak, reference, compare (gamma, premultiplied alpha).
+    colors: array<vec4<f32>, 4>,
 }
 
-// Layout: live y[n], peak y[n], reference y[n], reference arc length[n]; local px.
+// Layout: live y[n], peak y[n], reference y[n], compare y[n], reference arc length[n]; local px.
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read> data: array<f32>;
 
@@ -30,12 +31,14 @@ override LINEAR_OUTPUT: bool = false;
 
 const LIVE: u32 = 0u;
 const REFERENCE: u32 = 2u;
+const COMPARE: u32 = 3u;
 // Logical px.
 const LIVE_WIDTH: f32 = 1.5;
 const THIN_WIDTH: f32 = 1.0;
 const GLOW_RADIUS: f32 = 6.0;
 const GLOW_ALPHA: f32 = 0.22;
 const FILL_ALPHA: f32 = 0.28;
+const COMPARE_FILL_ALPHA: f32 = 0.10;
 const DASH: f32 = 6.0;
 const GAP: f32 = 4.0;
 // shortcut: bounds the per-pixel segment search; only hit with far more points than pixels.
@@ -58,7 +61,11 @@ fn point(curve: u32, i: i32) -> vec2<f32> {
 }
 
 fn line_width(curve: u32) -> f32 {
-    return select(THIN_WIDTH, LIVE_WIDTH, curve == LIVE) * p.ppp;
+    return select(THIN_WIDTH, LIVE_WIDTH, curve == LIVE || curve == COMPARE) * p.ppp;
+}
+
+fn has_fill(curve: u32) -> bool {
+    return curve == LIVE || curve == COMPARE;
 }
 
 // How far from the line (px) this curve still paints something.
@@ -95,7 +102,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) curve: u32) 
     let x = f32(seg + select(0, 1, right)) * seg_width();
     var y = y_min - r;
     if bottom {
-        y = select(y_max + r, p.size.y, curve == LIVE);
+        y = select(y_max + r, p.size.y, has_fill(curve));
     }
 
     var out: VertexOut;
@@ -120,11 +127,12 @@ fn noise(frag: vec2<f32>) -> f32 {
 }
 
 fn shade(curve: u32, alpha: f32) -> vec4<f32> {
-    var rgb = p.colors[curve].rgb * alpha;
+    let c = p.colors[curve];
+    var rgb = c.rgb * alpha;
     if LINEAR_OUTPUT {
         rgb = linear_from_gamma_rgb(rgb);
     }
-    return vec4<f32>(rgb, alpha);
+    return vec4<f32>(rgb, c.a * alpha);
 }
 
 @fragment
@@ -138,13 +146,14 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // Fill under the curve. The gradient is the same for every column (from the curve's highest
     // point down to the bottom edge): a per-column gradient shows vertical streaks on noisy data.
     var fill = 0.0;
-    if curve == LIVE {
-        let a = point(LIVE, col);
-        let b = point(LIVE, col + 1);
+    if has_fill(curve) {
+        let a = point(curve, col);
+        let b = point(curve, col + 1);
         let y_curve = mix(a.y, b.y, clamp((pos.x - a.x) / w, 0.0, 1.0));
-        let depth = clamp((pos.y - p.fill_top) / max(p.size.y - p.fill_top, 1.0), 0.0, 1.0);
+        let top = select(p.fill_top_compare, p.fill_top, curve == LIVE);
+        let depth = clamp((pos.y - top) / max(p.size.y - top, 1.0), 0.0, 1.0);
         let edge = clamp(pos.y - y_curve + 0.5, 0.0, 1.0);
-        fill = FILL_ALPHA * (1.0 - depth) * edge;
+        fill = select(COMPARE_FILL_ALPHA, FILL_ALPHA, curve == LIVE) * (1.0 - depth) * edge;
         fill = max(fill + (noise(in.position.xy) - 0.5) / 255.0 * edge, 0.0);
     }
     if pos.y > in.line_bottom + reach(curve) {
@@ -163,7 +172,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         if d < dist {
             dist = d;
             if curve == REFERENCE {
-                along = data[3u * p.n + u32(j)] + t * length(ab);
+                along = data[4u * p.n + u32(j)] + t * length(ab);
             }
         }
     }
