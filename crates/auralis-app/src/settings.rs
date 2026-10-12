@@ -26,6 +26,8 @@ pub struct Settings {
     pub generator: Generator,
     pub analysis: AnalysisSettings,
     pub note_markers: bool,
+    pub harmonics: bool,
+    pub keyboard: bool,
     pub spectrogram: Spectrogram,
     pub scope: Scope,
     pub tuner: Tuner,
@@ -43,6 +45,8 @@ impl Default for Settings {
             generator: Generator::default(),
             analysis: AnalysisSettings::default(),
             note_markers: true,
+            harmonics: true,
+            keyboard: true,
             spectrogram: Spectrogram::default(),
             scope: Scope::default(),
             tuner: Tuner::default(),
@@ -60,6 +64,8 @@ pub struct Input {
     pub device_name: String,
     pub pair: (u16, u16),
     pub buffer_frames: Option<u32>,
+    /// Comparison pair ("Entrée 2") on the same device.
+    pub pair_b: Option<(u16, u16)>,
 }
 
 impl Default for Input {
@@ -69,6 +75,7 @@ impl Default for Input {
             device_name: String::new(),
             pair: (0, 1),
             buffer_frames: None,
+            pair_b: None,
         }
     }
 }

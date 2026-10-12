@@ -82,6 +82,8 @@ pub struct AuralisApp {
     /// Last settings written to disk.
     saved: Settings,
     saved_at: Instant,
+    /// Short status message in the top bar (recording result) and when it appeared.
+    toast: Option<(String, egui::Color32, Instant)>,
 }
 
 impl AuralisApp {
@@ -98,7 +100,7 @@ impl AuralisApp {
             },
             pair: saved.input.pair,
             buffer_frames: saved.input.buffer_frames,
-            pair_b: None,
+            pair_b: saved.input.pair_b,
         };
         let (audio, streams) = AudioInput::start(selection.clone())?;
         let generator = &audio.generator;
@@ -125,6 +127,8 @@ impl AuralisApp {
             analysis,
             spectrum_view: SpectrumView {
                 note_markers: s.note_markers,
+                harmonics: s.harmonics,
+                keyboard: s.keyboard,
                 ..SpectrumView::default()
             },
             spectrogram_view: SpectrogramView {
@@ -175,6 +179,7 @@ impl AuralisApp {
             stats: Stats::new(),
             saved,
             saved_at: Instant::now(),
+            toast: None,
         })
     }
 
@@ -196,6 +201,7 @@ impl AuralisApp {
                 },
                 pair: self.selection.pair,
                 buffer_frames: self.selection.buffer_frames,
+                pair_b: self.selection.pair_b,
             },
             generator: settings::Generator {
                 waveform: g.waveform(),
@@ -204,6 +210,8 @@ impl AuralisApp {
             },
             analysis: self.analysis,
             note_markers: self.spectrum_view.note_markers,
+            harmonics: self.spectrum_view.harmonics,
+            keyboard: self.spectrum_view.keyboard,
             spectrogram: settings::Spectrogram {
                 palette: self.spectrogram_view.palette,
                 seconds: self.spectrogram_view.seconds,
@@ -281,6 +289,18 @@ impl AuralisApp {
                     .clicked()
                 {
                     self.show_settings = !self.show_settings;
+                }
+                let record = ui
+                    .button(RichText::new("● 30 s").color(ALERT))
+                    .on_hover_text("Enregistrer les 30 dernières secondes en WAV (dossier Musique / Auralis)");
+                if record.clicked() {
+                    let _ = self.engine.commands.send(Command::SaveRecording);
+                    self.toast = Some(("Enregistrement…".into(), TEXT_MUTED, Instant::now()));
+                }
+                if let Some((text, color, at)) = &self.toast
+                    && at.elapsed() < TOAST_DURATION
+                {
+                    ui.label(RichText::new(text).size(11.0).color(*color));
                 }
                 let freeze = if self.frozen {
                     "▶ Reprendre"
@@ -730,6 +750,18 @@ impl eframe::App for AuralisApp {
             self.snap = *self.engine.snapshots.read();
         }
         self.upload_columns(frame);
+        if let Ok(result) = self.engine.saved.try_recv() {
+            self.toast = Some(match result {
+                Ok(path) => {
+                    let name = path.file_name().map_or_else(
+                        || path.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    (format!("Enregistré : {name}"), SIGNAL, Instant::now())
+                }
+                Err(message) => (message, ALERT, Instant::now()),
+            });
+        }
         let now = ui.input(|i| i.time);
         self.tuner_view.update(&self.snap, now);
         let dt = ui.input(|i| i.stable_dt).min(0.1);
