@@ -5,8 +5,13 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align, Layout, RichText, Stroke, Ui, vec2};
 use ondes_audio::{AudioInput, InputDevice, Selection, Source, Status, Waveform};
 use ondes_dsp::level::{Ballistics, to_db};
+use ondes_dsp::notes::Notation;
+use ondes_dsp::spectrogram::ColumnMapper;
 
-use crate::engine::{self, Snapshot};
+use crate::engine::{self, AnalysisSettings, Command, Engine, SPECTROGRAM_ROWS, Snapshot};
+use crate::render;
+use crate::screens::spectrogram::{self as spectrogram_screen, SpectrogramView};
+use crate::screens::spectrum::{self as spectrum_screen, SpectrumView};
 use crate::theme::{self, ALERT, BORDER, PEAK, SIGNAL, TEXT, TEXT_MUTED, TEXT_SECONDARY, fr};
 use crate::widgets;
 
@@ -51,8 +56,7 @@ impl Screen {
     fn phase(self) -> u8 {
         match self {
             Screen::Overview => 6,
-            Screen::Spectrum => 2,
-            Screen::Spectrogram => 3,
+            Screen::Spectrum | Screen::Spectrogram => 2,
             Screen::Scope | Screen::Tuner => 4,
             Screen::Levels | Screen::Stereo => 5,
         }
@@ -61,8 +65,16 @@ impl Screen {
 
 pub struct OndesApp {
     audio: AudioInput,
-    snapshots: triple_buffer::Output<Snapshot>,
+    engine: Engine,
     snap: Snapshot,
+    analysis: AnalysisSettings,
+    spectrum_view: SpectrumView,
+    spectrogram_view: SpectrogramView,
+    /// Row to frequency mapping for spectrogram axis labels.
+    axis_mapper: ColumnMapper,
+    column_buf: Vec<f32>,
+    spectrogram_generation: u32,
+    notation: Notation,
     frozen: bool,
     screen: Screen,
     show_settings: bool,
@@ -82,11 +94,23 @@ impl OndesApp {
             pair: (0, 1),
         };
         let (audio, streams) = AudioInput::start(selection.clone())?;
-        let snapshots = engine::spawn(streams)?;
+        let analysis = AnalysisSettings::default();
+        let engine = engine::spawn(streams, analysis)?;
+        if let Some(rs) = cc.wgpu_render_state.as_ref() {
+            render::spectrum::init(rs);
+            render::spectrogram::init(rs, SPECTROGRAM_ROWS as u32, engine::SPECTROGRAM_CAPACITY);
+        }
         Ok(Self {
             audio,
-            snapshots,
+            engine,
             snap: Snapshot::default(),
+            analysis,
+            spectrum_view: SpectrumView::default(),
+            spectrogram_view: SpectrogramView::default(),
+            axis_mapper: spectrogram_screen::axis_mapper(analysis.spectrogram_scale),
+            column_buf: Vec::new(),
+            spectrogram_generation: 0,
+            notation: Notation::French,
             frozen: false,
             screen: Screen::Overview,
             show_settings: true,
@@ -320,12 +344,106 @@ impl OndesApp {
             if ui.add(slider).changed() {
                 generator.set_level_db(level);
             }
-        } else {
-            ui.label(
-                RichText::new("Les réglages de chaque écran arriveront avec lui.")
-                    .color(TEXT_MUTED),
-            );
+            ui.add_space(10.0);
+            ui.separator();
         }
+
+        match self.screen {
+            Screen::Spectrum => {
+                ui.label(RichText::new("Spectre").color(TEXT_SECONDARY));
+                let actions = spectrum_screen::settings_ui(
+                    ui,
+                    &mut self.analysis,
+                    &mut self.spectrum_view,
+                    &self.snap,
+                );
+                if actions.settings_changed {
+                    self.send_analysis_settings();
+                }
+                if actions.reset_peaks {
+                    let _ = self.engine.commands.send(Command::ResetPeaks);
+                }
+            }
+            Screen::Spectrogram => {
+                ui.label(RichText::new("Spectrogramme").color(TEXT_SECONDARY));
+                if spectrogram_screen::settings_ui(
+                    ui,
+                    &mut self.spectrogram_view,
+                    &mut self.analysis.spectrogram_scale,
+                ) {
+                    self.axis_mapper =
+                        spectrogram_screen::axis_mapper(self.analysis.spectrogram_scale);
+                    self.send_analysis_settings();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn send_analysis_settings(&self) {
+        let _ = self.engine.commands.send(Command::Settings(self.analysis));
+    }
+
+    /// Feeds new spectrogram columns to the GPU, even when no spectrogram is visible.
+    fn upload_columns(&mut self, frame: &eframe::Frame) {
+        let available = self.engine.columns.slots() / SPECTROGRAM_ROWS * SPECTROGRAM_ROWS;
+        let Ok(chunk) = self.engine.columns.read_chunk(available) else {
+            return;
+        };
+        let (a, b) = chunk.as_slices();
+        self.column_buf.clear();
+        self.column_buf.extend_from_slice(a);
+        self.column_buf.extend_from_slice(b);
+        chunk.commit_all();
+        let Some(rs) = frame.wgpu_render_state() else {
+            return;
+        };
+        if self.snap.spectrogram_generation != self.spectrogram_generation {
+            self.spectrogram_generation = self.snap.spectrogram_generation;
+            render::spectrogram::clear(rs);
+        }
+        if !self.frozen && !self.column_buf.is_empty() {
+            render::spectrogram::upload(rs, &self.column_buf);
+        }
+    }
+
+    fn spectrum_panel(&mut self, ui: &mut Ui, height: f32) {
+        theme::panel().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                theme::panel_title(ui, "Spectre");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    spectrum_screen::legend(ui, &self.analysis, &self.spectrum_view);
+                });
+            });
+            let size = vec2(ui.available_width(), (height - 50.0).max(140.0));
+            spectrum_screen::plot(
+                ui,
+                size,
+                &self.snap,
+                &self.analysis,
+                &self.spectrum_view,
+                self.notation,
+            );
+        });
+    }
+
+    fn spectrogram_panel(&mut self, ui: &mut Ui, height: f32, seconds: f32, legend: bool) {
+        theme::panel().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::panel_title(ui, "Spectrogramme");
+            let size = vec2(ui.available_width(), (height - 50.0).max(120.0));
+            spectrogram_screen::plot(
+                ui,
+                size,
+                &self.snap,
+                &self.spectrogram_view,
+                seconds,
+                &self.axis_mapper,
+                self.notation,
+                legend,
+            );
+        });
     }
 
     fn overview(&mut self, ui: &mut Ui) {
@@ -334,10 +452,12 @@ impl OndesApp {
         if wide {
             ui.horizontal_top(|ui| {
                 let main_width = ui.available_width() - side_width - 12.0;
+                let h = ui.available_height();
                 ui.vertical(|ui| {
                     ui.set_width(main_width);
-                    placeholder(ui, "Spectre", 2, 0.6);
-                    placeholder(ui, "Spectrogramme", 3, 1.0);
+                    self.spectrum_panel(ui, h * 0.56);
+                    ui.add_space(12.0);
+                    self.spectrogram_panel(ui, h * 0.44 - 12.0, 8.0, false);
                 });
                 ui.vertical(|ui| {
                     ui.set_width(side_width);
@@ -345,8 +465,13 @@ impl OndesApp {
                 });
             });
         } else {
-            self.levels_panel(ui);
-            placeholder(ui, "Spectre", 2, 1.0);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                self.levels_panel(ui);
+                ui.add_space(12.0);
+                self.spectrum_panel(ui, 360.0);
+                ui.add_space(12.0);
+                self.spectrogram_panel(ui, 260.0, 8.0, false);
+            });
         }
     }
 
@@ -399,10 +524,11 @@ impl OndesApp {
 }
 
 impl eframe::App for OndesApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         if !self.frozen {
-            self.snap = *self.snapshots.read();
+            self.snap = *self.engine.snapshots.read();
         }
+        self.upload_columns(frame);
         let status = self.audio.status();
         self.stats.update(ui, &self.snap);
 
@@ -436,7 +562,9 @@ impl eframe::App for OndesApp {
                         .fill(theme::TOPBAR_BG)
                         .inner_margin(egui::Margin::same(16)),
                 )
-                .show(ui, |ui| self.settings_panel(ui));
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.settings_panel(ui));
+                });
         }
 
         egui::CentralPanel::no_frame()
@@ -450,10 +578,16 @@ impl eframe::App for OndesApp {
                     disconnected_banner(ui, name, reason);
                     ui.add_space(12.0);
                 }
-                egui::ScrollArea::vertical().show(ui, |ui| match self.screen {
+                let h = ui.available_height();
+                match self.screen {
                     Screen::Overview => self.overview(ui),
+                    Screen::Spectrum => self.spectrum_panel(ui, h),
+                    Screen::Spectrogram => {
+                        let seconds = self.spectrogram_view.seconds;
+                        self.spectrogram_panel(ui, h, seconds, true);
+                    }
                     s => placeholder(ui, s.label(), s.phase(), 1.0),
-                });
+                }
             });
 
         // Continuous repaint while audio flows; otherwise just poll the status.
