@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use auralis_audio::NewStream;
 use auralis_dsp::level::{MeanSquare, SILENCE_DB, peak};
+use auralis_dsp::loudness::Loudness;
 use auralis_dsp::pitch::{Algorithm, Pitch, PitchDetector, harmonic_levels};
 use auralis_dsp::scope::{Trigger, WaveStats, resample_window, trigger_start, wave_stats};
 use auralis_dsp::spectrogram::{ColumnMapper, FreqScale};
@@ -16,6 +17,7 @@ use auralis_dsp::spectrum::{
     Averager, FLOOR_DB, LogResampler, OctaveSmoother, PeakHold, SpectrumAnalyzer, apply_slope_db,
     power_to_db,
 };
+use auralis_dsp::stereo::{BandSplitter, StereoMeter, mid_side};
 use auralis_dsp::window::WindowKind;
 use triple_buffer::{Output, TripleBuffer};
 
@@ -26,6 +28,10 @@ const SPECTRUM_MIN_FRAMES: u32 = 128;
 /// Spectrum averaging rises this fast whatever the averaging setting (fast attack).
 const AVERAGING_ATTACK_S: f32 = 0.01;
 const RMS_TIME_CONSTANT_S: f32 = 0.3;
+/// Correlation / balance / width integration.
+const STEREO_TIME_CONSTANT_S: f32 = 0.4;
+/// A sample at or above this magnitude counts as clipping.
+const CLIP_LEVEL: f32 = 0.999;
 const MAX_FFT: usize = 16_384;
 
 /// Display points of the spectrum curves, log-spaced from [`F_MIN`] to [`F_MAX`].
@@ -268,6 +274,8 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
             let mut spectrum = Spectrum::new(settings, 48_000);
             let mut pitch = PitchStage::new(settings.pitch, 48_000);
             let mut scope = ScopeStage::new(settings.scope);
+            let mut levels = LevelsStage::new(48_000);
+            let mut stereo = StereoStage::new(48_000);
             let mut generation = 0;
             loop {
                 for cmd in command_rx.try_iter() {
@@ -291,7 +299,7 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
                         }
                         Command::Settings(_) => {}
                         Command::ResetPeaks => spectrum.peak.reset(),
-                        Command::ResetLoudness => {}
+                        Command::ResetLoudness => levels.reset(),
                     }
                 }
                 match streams.try_recv() {
@@ -301,6 +309,8 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
                         history = History::default();
                         spectrum = Spectrum::new(settings, rate);
                         pitch = PitchStage::new(settings.pitch, rate);
+                        levels = LevelsStage::new(rate);
+                        stereo = StereoStage::new(rate);
                         generation += 1;
                         current = Some(s);
                     }
@@ -327,6 +337,7 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
 
                 if input.consumed() {
                     peak_acc = [0.0; 2];
+                    levels.mid_side_peak = [0.0; 2];
                 }
                 let Ok(chunk) = s.consumer.read_chunk(available) else {
                     continue;
@@ -345,6 +356,8 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
                             peak_acc[c] = peak_acc[c].max(peak(&channel[c][..n]));
                         }
                         history.push(&channel, n);
+                        levels.process(&channel[0][..n], &channel[1][..n]);
+                        stereo.process(&channel[0][..n], &channel[1][..n]);
                         spectrum.advance(n as u32);
                         pitch.advance(n as u32);
                     }
@@ -360,6 +373,8 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
                 spectrum.write(snap);
                 pitch.write(snap);
                 scope.write(snap);
+                levels.write(snap);
+                stereo.write(snap);
                 let rate = f64::from(s.info.sample_rate);
                 let driver_s = f64::from(s.input_latency_us.load(Ordering::Relaxed)) / 1e6;
                 let backlog_s = (s.consumer.slots() / 2) as f64 / rate;
@@ -699,5 +714,148 @@ impl ScopeStage {
         snap.scope = *self.out;
         snap.scope_triggered = self.triggered;
         snap.scope_stats = self.stats;
+    }
+}
+
+/// Mid/Side meters, clip counters, loudness and its 60 s history.
+struct LevelsStage {
+    mid: [f32; HOP],
+    side: [f32; HOP],
+    mid_side_ms: [MeanSquare; 2],
+    /// Max since the UI last read a snapshot (reset by the main loop).
+    mid_side_peak: [f32; 2],
+    clipping: [bool; 2],
+    clips: [u32; 2],
+    loudness: Loudness,
+    history: Box<[[f32; LOUDNESS_HISTORY]; 2]>,
+    /// Next history slot (ring), oldest is `history_pos`.
+    history_pos: usize,
+    frames_per_point: u32,
+    since_point: u32,
+}
+
+impl LevelsStage {
+    fn new(sample_rate: u32) -> Self {
+        let rate = sample_rate as f32;
+        Self {
+            mid: [0.0; HOP],
+            side: [0.0; HOP],
+            mid_side_ms: [MeanSquare::new(RMS_TIME_CONSTANT_S, rate); 2],
+            mid_side_peak: [0.0; 2],
+            clipping: [false; 2],
+            clips: [0; 2],
+            loudness: Loudness::new(sample_rate),
+            history: Box::new([[f32::NAN; LOUDNESS_HISTORY]; 2]),
+            history_pos: 0,
+            frames_per_point: (rate / LOUDNESS_HISTORY_HZ) as u32,
+            since_point: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.loudness.reset();
+        self.clips = [0; 2];
+    }
+
+    fn process(&mut self, left: &[f32], right: &[f32]) {
+        let n = left.len();
+        let (mid, side) = (&mut self.mid[..n], &mut self.side[..n]);
+        mid_side(left, right, mid, side);
+        for (c, block) in [&*mid, &*side].into_iter().enumerate() {
+            self.mid_side_ms[c].push_block(block);
+            self.mid_side_peak[c] = self.mid_side_peak[c].max(peak(block));
+        }
+        for (c, block) in [left, right].into_iter().enumerate() {
+            for &x in block {
+                let clip = x.abs() >= CLIP_LEVEL;
+                if clip && !self.clipping[c] {
+                    self.clips[c] += 1;
+                }
+                self.clipping[c] = clip;
+            }
+        }
+        self.loudness.push(left, right);
+        self.since_point += n as u32;
+        if self.since_point >= self.frames_per_point {
+            self.since_point -= self.frames_per_point;
+            let i = self.history_pos;
+            self.history[0][i] = self.loudness.momentary().unwrap_or(f32::NAN);
+            self.history[1][i] = self.loudness.short_term().unwrap_or(f32::NAN);
+            self.history_pos = (i + 1) % LOUDNESS_HISTORY;
+        }
+    }
+
+    fn write(&self, snap: &mut Snapshot) {
+        snap.mid_side_peak = self.mid_side_peak;
+        snap.mid_side_rms = [self.mid_side_ms[0].rms(), self.mid_side_ms[1].rms()];
+        snap.clips = self.clips;
+        snap.momentary_lufs = self.loudness.momentary();
+        snap.short_term_lufs = self.loudness.short_term();
+        snap.integrated_lufs = self.loudness.integrated();
+        snap.integrated_s = self.loudness.duration_s() as f32;
+        snap.loudness_range_lu = self.loudness.range();
+        snap.true_peak_max_db = self.loudness.true_peak_max_db();
+        // Unroll the ring so the snapshot is oldest first.
+        let pos = self.history_pos;
+        for (out, ring) in snap.loudness_history.iter_mut().zip(self.history.iter()) {
+            out[..LOUDNESS_HISTORY - pos].copy_from_slice(&ring[pos..]);
+            out[LOUDNESS_HISTORY - pos..].copy_from_slice(&ring[..pos]);
+        }
+    }
+}
+
+/// Correlation, balance and width overall and per band, plus goniometer points.
+struct StereoStage {
+    all: StereoMeter,
+    bands: [StereoMeter; 3],
+    splitters: [BandSplitter; 2],
+    split: [[[f32; HOP]; 3]; 2],
+    gonio: Box<[[f32; 2]; GONIO_POINTS]>,
+    gonio_pos: usize,
+}
+
+impl StereoStage {
+    fn new(sample_rate: u32) -> Self {
+        let rate = sample_rate as f32;
+        let [low, high] = BAND_EDGES_HZ;
+        let meter = || StereoMeter::new(STEREO_TIME_CONSTANT_S, rate);
+        Self {
+            all: meter(),
+            bands: [meter(), meter(), meter()],
+            splitters: [
+                BandSplitter::new(rate, low, high),
+                BandSplitter::new(rate, low, high),
+            ],
+            split: [[[0.0; HOP]; 3]; 2],
+            gonio: Box::new([[0.0; 2]; GONIO_POINTS]),
+            gonio_pos: 0,
+        }
+    }
+
+    fn process(&mut self, left: &[f32], right: &[f32]) {
+        let n = left.len();
+        self.all.push(left, right);
+        for (c, input) in [left, right].into_iter().enumerate() {
+            let [lo, mi, hi] = &mut self.split[c];
+            self.splitters[c].process(input, &mut lo[..n], &mut mi[..n], &mut hi[..n]);
+        }
+        for (b, meter) in self.bands.iter_mut().enumerate() {
+            meter.push(&self.split[0][b][..n], &self.split[1][b][..n]);
+        }
+        for (&l, &r) in left.iter().zip(right) {
+            self.gonio[self.gonio_pos] = [l, r];
+            self.gonio_pos = (self.gonio_pos + 1) % GONIO_POINTS;
+        }
+    }
+
+    fn write(&self, snap: &mut Snapshot) {
+        snap.correlation = self.all.correlation();
+        snap.balance = self.all.balance();
+        snap.width = self.all.width();
+        snap.band_correlation = self.bands.each_ref().map(StereoMeter::correlation);
+        snap.band_width = self.bands.each_ref().map(StereoMeter::width);
+        let pos = self.gonio_pos;
+        snap.gonio[..GONIO_POINTS - pos].copy_from_slice(&self.gonio[pos..]);
+        snap.gonio[GONIO_POINTS - pos..].copy_from_slice(&self.gonio[..pos]);
     }
 }

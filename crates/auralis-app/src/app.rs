@@ -3,22 +3,20 @@
 use std::time::{Duration, Instant};
 
 use auralis_audio::{AudioInput, InputDevice, Selection, Source, Status, Waveform};
-use auralis_dsp::level::{Ballistics, to_db};
 use auralis_dsp::notes::Notation;
 use auralis_dsp::spectrogram::ColumnMapper;
 use eframe::egui::{self, Align, Layout, RichText, Stroke, Ui, vec2};
 
 use crate::engine::{self, AnalysisSettings, Command, Engine, SPECTROGRAM_ROWS, Snapshot};
 use crate::render;
+use crate::screens::levels::{self as levels_screen, LevelsView};
 use crate::screens::scope::{self as scope_screen, ScopeView};
 use crate::screens::spectrogram::{self as spectrogram_screen, SpectrogramView};
 use crate::screens::spectrum::{self as spectrum_screen, SpectrumView};
+use crate::screens::stereo::{self as stereo_screen, StereoView};
 use crate::screens::tuner::{self as tuner_screen, TunerView};
 use crate::theme::{self, ALERT, BORDER, PEAK, SIGNAL, TEXT, TEXT_MUTED, TEXT_SECONDARY, fr};
 use crate::widgets;
-
-/// Meter fall rate in dB/s.
-const METER_FALL: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -53,16 +51,6 @@ impl Screen {
             Screen::Tuner => "Accordeur",
         }
     }
-
-    /// Delivery phase of each screen, shown on placeholders.
-    fn phase(self) -> u8 {
-        match self {
-            Screen::Overview => 6,
-            Screen::Spectrum | Screen::Spectrogram => 2,
-            Screen::Scope | Screen::Tuner => 4,
-            Screen::Levels | Screen::Stereo => 5,
-        }
-    }
 }
 
 pub struct AuralisApp {
@@ -87,8 +75,8 @@ pub struct AuralisApp {
     devices_listed: bool,
     /// Fixed buffer sizes the selected device accepts (ASIO), if any.
     buffer_range: Option<(u32, u32)>,
-    peak_display: [Ballistics; 2],
-    rms_display: [Ballistics; 2],
+    levels_view: LevelsView,
+    stereo_view: StereoView,
     stats: Stats,
 }
 
@@ -128,8 +116,8 @@ impl AuralisApp {
             devices: auralis_audio::list_input_devices(),
             devices_listed: true,
             buffer_range: None,
-            peak_display: [Ballistics::new(METER_FALL), Ballistics::new(METER_FALL)],
-            rms_display: [Ballistics::new(METER_FALL), Ballistics::new(METER_FALL)],
+            levels_view: LevelsView::default(),
+            stereo_view: StereoView::default(),
             stats: Stats::new(),
         })
     }
@@ -448,6 +436,16 @@ impl AuralisApp {
                     self.send_analysis_settings();
                 }
             }
+            Screen::Levels => {
+                ui.label(RichText::new("Niveaux & LUFS").color(TEXT_SECONDARY));
+                if levels_screen::settings_ui(ui, &mut self.levels_view) {
+                    let _ = self.engine.commands.send(Command::ResetLoudness);
+                }
+            }
+            Screen::Stereo => {
+                ui.label(RichText::new("Stéréo").color(TEXT_SECONDARY));
+                stereo_screen::settings_ui(ui, &mut self.stereo_view);
+            }
             Screen::Tuner => {
                 ui.label(RichText::new("Accordeur").color(TEXT_SECONDARY));
                 if tuner_screen::settings_ui(
@@ -552,16 +550,14 @@ impl AuralisApp {
                 });
                 ui.vertical(|ui| {
                     ui.set_width(side_width);
-                    self.levels_panel(ui);
-                    ui.add_space(12.0);
-                    self.tuner_compact(ui);
+                    egui::ScrollArea::vertical()
+                        .id_salt("overview-side")
+                        .show(ui, |ui| self.side_column(ui));
                 });
             });
         } else {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                self.levels_panel(ui);
-                ui.add_space(12.0);
-                self.tuner_compact(ui);
+                self.side_column(ui);
                 ui.add_space(12.0);
                 self.spectrum_panel(ui, 360.0);
                 ui.add_space(12.0);
@@ -570,51 +566,21 @@ impl AuralisApp {
         }
     }
 
-    fn levels_panel(&mut self, ui: &mut Ui) {
-        let dt = ui.input(|i| i.stable_dt).min(0.1);
-        let mut peak = [0.0; 2];
-        let mut rms = [0.0; 2];
-        for c in 0..2 {
-            peak[c] = self.peak_display[c].update(to_db(self.snap.peak[c]), dt);
-            rms[c] = self.rms_display[c].update(to_db(self.snap.rms[c]), dt);
-        }
-
+    /// Overview's right column: levels, stereo and tuner summaries.
+    fn side_column(&mut self, ui: &mut Ui) {
         theme::panel().show(ui, |ui| {
             ui.set_width(ui.available_width());
             theme::panel_title(ui, "Niveaux");
-            ui.add_space(10.0);
-            let h = 220.0;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                widgets::meter_scale(ui, vec2(28.0, h));
-                widgets::meter(ui, vec2(22.0, h), rms[0], peak[0]);
-                widgets::meter(ui, vec2(22.0, h), rms[1], peak[1]);
-                ui.add_space(12.0);
-                ui.vertical(|ui| {
-                    ui.add_space(4.0);
-                    for (label, c, color) in [("L", 0, SIGNAL), ("R", 1, PEAK)] {
-                        ui.label(
-                            RichText::new(label)
-                                .font(egui::FontId::new(12.0, theme::semibold()))
-                                .color(color),
-                        );
-                        readout(ui, "Crête", peak[c]);
-                        readout(ui, "RMS", rms[c]);
-                        ui.add_space(10.0);
-                    }
-                });
-            });
-            ui.horizontal(|ui| {
-                ui.add_space(38.0);
-                ui.spacing_mut().item_spacing.x = 10.0;
-                for label in ["L", "R"] {
-                    ui.add_sized(
-                        vec2(22.0, 16.0),
-                        egui::Label::new(RichText::new(label).color(TEXT_MUTED).size(11.0)),
-                    );
-                }
-            });
+            levels_screen::compact(ui, &self.snap, &self.levels_view);
         });
+        ui.add_space(12.0);
+        theme::panel().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::panel_title(ui, "Stéréo");
+            stereo_screen::compact(ui, &self.snap, &mut self.stereo_view);
+        });
+        ui.add_space(12.0);
+        self.tuner_compact(ui);
     }
 }
 
@@ -626,6 +592,8 @@ impl eframe::App for AuralisApp {
         self.upload_columns(frame);
         let now = ui.input(|i| i.time);
         self.tuner_view.update(&self.snap, now);
+        let dt = ui.input(|i| i.stable_dt).min(0.1);
+        self.levels_view.update(&self.snap, dt);
         self.spectrum_view.a4_hz = self.tuner_view.a4_hz;
         let status = self.audio.status();
         self.stats.update(ui, &self.snap);
@@ -693,7 +661,8 @@ impl eframe::App for AuralisApp {
                         let seconds = self.spectrogram_view.seconds;
                         self.spectrogram_panel(ui, h, seconds, true);
                     }
-                    s => placeholder(ui, s.label(), s.phase(), 1.0),
+                    Screen::Levels => levels_screen::screen(ui, &self.snap, &self.levels_view),
+                    Screen::Stereo => stereo_screen::screen(ui, &self.snap, &mut self.stereo_view),
                 }
             });
 
@@ -805,36 +774,6 @@ fn stat_row(ui: &mut Ui, label: &str, value: &str) -> egui::Response {
         });
     })
     .response
-}
-
-fn readout(ui: &mut Ui, label: &str, db: f32) {
-    let value = if db <= widgets::METER_MIN_DB {
-        "−∞".to_owned()
-    } else {
-        fr(f64::from(db), 1)
-    };
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(11.0).color(TEXT_MUTED));
-        ui.label(
-            RichText::new(format!("{value} dBFS"))
-                .font(theme::mono(12.0))
-                .color(TEXT),
-        );
-    });
-}
-
-fn placeholder(ui: &mut Ui, title: &str, phase: u8, height_fraction: f32) {
-    theme::panel().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        theme::panel_title(ui, title);
-        let h = (ui.available_height() * height_fraction).clamp(120.0, 320.0);
-        ui.allocate_ui(vec2(ui.available_width(), h), |ui| {
-            ui.centered_and_justified(|ui| {
-                ui.label(RichText::new(format!("Arrive en phase {phase}")).color(TEXT_MUTED));
-            });
-        });
-    });
-    ui.add_space(12.0);
 }
 
 fn disconnected_banner(ui: &mut Ui, name: &str, reason: &str) {
