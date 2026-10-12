@@ -5,6 +5,9 @@
 #[allow(dead_code)] // The demo only builds snapshots.
 #[path = "../src/engine.rs"]
 mod engine;
+#[allow(dead_code)] // The demo only builds snapshots.
+#[path = "../src/recorder.rs"]
+mod recorder;
 mod render {
     #[allow(dead_code)] // The demo only draws dots.
     #[path = "../../src/render/scope.rs"]

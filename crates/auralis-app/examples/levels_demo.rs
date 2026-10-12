@@ -7,6 +7,9 @@
 mod engine;
 #[path = "../src/screens/levels.rs"]
 mod levels;
+#[allow(dead_code)] // The demo only builds snapshots.
+#[path = "../src/recorder.rs"]
+mod recorder;
 #[allow(dead_code)]
 #[path = "../src/theme.rs"]
 mod theme;

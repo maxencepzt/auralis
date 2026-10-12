@@ -20,6 +20,10 @@ const MAJOR_FREQS: [f32; 10] = [
 /// UI-only state of the spectrum display.
 pub struct SpectrumView {
     pub note_markers: bool,
+    /// H1..H16 markers of the detected fundamental.
+    pub harmonics: bool,
+    /// Piano keyboard under the frequency axis, detected note highlighted.
+    pub keyboard: bool,
     /// La4 reference for note names (follows the tuner setting).
     pub a4_hz: f32,
     /// Frozen reference curve "B".
@@ -30,6 +34,8 @@ impl Default for SpectrumView {
     fn default() -> Self {
         Self {
             note_markers: true,
+            harmonics: true,
+            keyboard: true,
             a4_hz: 440.0,
             reference: None,
         }
@@ -41,6 +47,8 @@ impl Default for SpectrumView {
 pub struct SettingsActions {
     pub settings_changed: bool,
     pub reset_peaks: bool,
+    /// The comparison input ("Entrée 2") selection changed.
+    pub compare_changed: bool,
 }
 
 fn axis_t(f: f32) -> f32 {
@@ -160,6 +168,7 @@ pub fn plot(
             live: &snap.spectrum,
             peak: settings.peak_hold.then_some(&snap.spectrum_peak[..]),
             reference: view.reference.as_deref().map(|r| &r[..]),
+            compare: None,
             db_top: DB_TOP,
             db_bottom: DB_BOTTOM,
         },
@@ -242,12 +251,16 @@ fn tag(painter: &egui::Painter, anchor: Pos2, text: &str, color: Color32, bounds
     painter.galley(rect.center() - galley.size() / 2.0, galley, color);
 }
 
+/// `pairs`: channel pairs of the current input; `compare`: pair shown as "Entrée 2", if any.
 pub fn settings_ui(
     ui: &mut Ui,
     settings: &mut AnalysisSettings,
     view: &mut SpectrumView,
     snap: &Snapshot,
+    pairs: &[(u16, u16)],
+    compare: &mut Option<(u16, u16)>,
 ) -> SettingsActions {
+    let _ = (pairs, &compare);
     let mut actions = SettingsActions::default();
     let mut changed = false;
 

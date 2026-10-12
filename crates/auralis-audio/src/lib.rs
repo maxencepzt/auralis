@@ -34,6 +34,8 @@ pub struct Selection {
     pub pair: (u16, u16),
     /// Requested frames per callback (ASIO); None = driver default.
     pub buffer_frames: Option<u32>,
+    /// Second channel pair captured alongside for comparison ("Entrée 2"), same device.
+    pub pair_b: Option<(u16, u16)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +54,9 @@ pub struct NewStream {
     pub info: StreamInfo,
     /// Capture → callback delay reported by the driver, in µs, updated every callback (0 when unknown / generator).
     pub input_latency_us: Arc<AtomicU32>,
+    /// Interleaved stereo of `Selection::pair_b`, frame-aligned with `consumer`; `None` when
+    /// no second pair is selected. The generator provides a different test signal here.
+    pub consumer_b: Option<rtrb::Consumer<f32>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

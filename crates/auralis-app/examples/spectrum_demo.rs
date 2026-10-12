@@ -107,6 +107,7 @@ impl eframe::App for Demo {
                         &spectrum::Curves {
                             live: &self.live,
                             peak: with_extras.then_some(self.peak.as_slice()),
+                            compare: None,
                             reference: with_extras.then_some(self.reference.as_slice()),
                             db_top: DB_TOP,
                             db_bottom: DB_BOTTOM,

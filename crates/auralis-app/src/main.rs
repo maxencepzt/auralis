@@ -2,6 +2,7 @@
 
 mod app;
 mod engine;
+mod recorder;
 mod render;
 mod screens;
 mod settings;

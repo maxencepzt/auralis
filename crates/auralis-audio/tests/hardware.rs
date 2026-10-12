@@ -16,6 +16,7 @@ fn first_input_device_streams_samples() {
             name: d.name.clone(),
         },
         pair: (0, 1),
+        pair_b: None,
         buffer_frames: None,
     })
     .unwrap();

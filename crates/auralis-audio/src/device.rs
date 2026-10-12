@@ -162,6 +162,7 @@ pub(crate) fn open(
     Ok((
         stream,
         NewStream {
+            consumer_b: None,
             consumer,
             info,
             input_latency_us,

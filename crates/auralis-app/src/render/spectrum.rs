@@ -15,6 +15,8 @@ pub struct Curves<'a> {
     pub peak: Option<&'a [f32]>,
     /// Frozen reference "B": dashed `TEXT_MUTED` line.
     pub reference: Option<&'a [f32]>,
+    /// Comparison input ("Entrée 2"): second solid curve with its own color and light fill.
+    pub compare: Option<&'a [f32]>,
     /// dB at the top and bottom edges of the rect (e.g. 0 and −96). Values outside are clamped.
     pub db_top: f32,
     pub db_bottom: f32,

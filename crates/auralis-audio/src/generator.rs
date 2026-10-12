@@ -213,6 +213,7 @@ pub(crate) fn start(params: Arc<GeneratorParams>) -> std::io::Result<(GeneratorT
             handle: Some(handle),
         },
         NewStream {
+            consumer_b: None,
             consumer,
             info,
             input_latency_us: Arc::new(AtomicU32::new(0)),

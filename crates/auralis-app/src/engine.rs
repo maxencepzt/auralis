@@ -138,6 +138,8 @@ pub struct AnalysisSettings {
     pub averaging_ms: f32,
     pub peak_hold: bool,
     pub spectrogram_scale: FreqScale,
+    /// Combine 16384 / 4096 / 1024-point FFTs (fine lows, fast highs) instead of `fft_size`.
+    pub multi_resolution: bool,
     pub pitch: PitchSettings,
     pub scope: ScopeSettings,
 }
@@ -153,6 +155,7 @@ impl Default for AnalysisSettings {
             averaging_ms: 100.0,
             peak_hold: true,
             spectrogram_scale: FreqScale::Log,
+            multi_resolution: true,
             pitch: PitchSettings::default(),
             scope: ScopeSettings::default(),
         }
@@ -164,6 +167,8 @@ pub enum Command {
     ResetPeaks,
     /// Restart integrated loudness, LRA, true peak max and clip counters.
     ResetLoudness,
+    /// Write the last 30 s to a WAV file; the result comes back on `Engine::saved`.
+    SaveRecording,
 }
 
 /// Latest analysis results. Plain data, overwritten in place (no allocation per hop).
@@ -181,6 +186,9 @@ pub struct Snapshot {
     /// Spectrum in dB at [`SPECTRUM_POINTS`] log-spaced frequencies.
     pub spectrum: [f32; SPECTRUM_POINTS],
     pub spectrum_peak: [f32; SPECTRUM_POINTS],
+    /// Spectrum of the comparison input ("Entrée 2"), same processing as `spectrum`.
+    pub spectrum_compare: [f32; SPECTRUM_POINTS],
+    pub compare_active: bool,
     /// Shared pitch detector output, whatever its clarity.
     pub pitch: Option<Pitch>,
     /// Harmonic levels in dB (H1 first) of the detected pitch.
@@ -228,6 +236,8 @@ impl Default for Snapshot {
             sample_rate: 48_000,
             spectrum: [FLOOR_DB; SPECTRUM_POINTS],
             spectrum_peak: [FLOOR_DB; SPECTRUM_POINTS],
+            spectrum_compare: [FLOOR_DB; SPECTRUM_POINTS],
+            compare_active: false,
             pitch: None,
             harmonics_db: [FLOOR_DB; HARMONICS],
             scope: [[0.0; SCOPE_POINTS]; 2],
@@ -260,16 +270,20 @@ pub struct Engine {
     /// Spectrogram columns of [`SPECTROGRAM_ROWS`] dB values, oldest first.
     pub columns: rtrb::Consumer<f32>,
     pub commands: mpsc::Sender<Command>,
+    /// Results of `Command::SaveRecording`.
+    pub saved: mpsc::Receiver<crate::recorder::SaveResult>,
 }
 
 pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::io::Result<Engine> {
     let (mut input, snapshots) = TripleBuffer::new(&Snapshot::default()).split();
     let (mut column_tx, columns) = rtrb::RingBuffer::new(SPECTROGRAM_ROWS * 64);
     let (commands, command_rx) = mpsc::channel();
+    let (saved_tx, saved) = mpsc::channel();
     thread::Builder::new()
         .name("auralis-analysis".into())
         .spawn(move || {
             let mut settings = settings;
+            let _saved = saved_tx;
             let mut current: Option<NewStream> = None;
             let mut channel = [[0f32; HOP]; 2];
             let mut ms = [MeanSquare::new(RMS_TIME_CONSTANT_S, 48_000.0); 2];
@@ -304,6 +318,7 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
                         Command::Settings(_) => {}
                         Command::ResetPeaks => spectrum.peak.reset(),
                         Command::ResetLoudness => levels.reset(),
+                        Command::SaveRecording => {}
                     }
                 }
                 match streams.try_recv() {
@@ -397,6 +412,7 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
         snapshots,
         columns,
         commands,
+        saved,
     })
 }
 

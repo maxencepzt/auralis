@@ -98,6 +98,7 @@ impl AuralisApp {
             },
             pair: saved.input.pair,
             buffer_frames: saved.input.buffer_frames,
+            pair_b: None,
         };
         let (audio, streams) = AudioInput::start(selection.clone())?;
         let generator = &audio.generator;
@@ -351,10 +352,12 @@ impl AuralisApp {
                 Source::Generator => None,
             };
             let buffer_frames = self.selection.buffer_frames;
+            // A comparison pair belongs to the previous device.
             self.select(Selection {
                 source,
                 pair,
                 buffer_frames,
+                pair_b: None,
             });
         }
     }
@@ -532,12 +535,22 @@ impl AuralisApp {
         match self.screen {
             Screen::Spectrum => {
                 ui.label(RichText::new("Spectre").color(TEXT_SECONDARY));
+                let pairs = channel_pairs(self.channels_of(&self.selection.source));
+                let mut compare = self.selection.pair_b;
                 let actions = spectrum_screen::settings_ui(
                     ui,
                     &mut self.analysis,
                     &mut self.spectrum_view,
                     &self.snap,
+                    &pairs,
+                    &mut compare,
                 );
+                if actions.compare_changed {
+                    self.select(Selection {
+                        pair_b: compare,
+                        ..self.selection.clone()
+                    });
+                }
                 if actions.settings_changed {
                     self.send_analysis_settings();
                 }
