@@ -23,6 +23,7 @@ bytemuck = { version = "1.25.2", features = ["derive"] }
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.1.8"
 directories = "6.0.0"
+hound = "3.5.1"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
