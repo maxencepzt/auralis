@@ -30,6 +30,8 @@ pub const SPECTROGRAM_ROWS: usize = 512;
 /// 60 s of columns at ~94 columns/s, under the 8192 texture limit.
 pub const SPECTROGRAM_CAPACITY: u32 = 6000;
 const COLUMN_RATE_TARGET: f32 = 90.0;
+/// Slow fall so start-up transients and old notes don't stay on screen forever.
+const PEAK_RELEASE_DB_PER_S: f32 = 6.0;
 const PITCH_EVERY_HOPS: u32 = 4;
 const PITCH_MIN_HZ: f32 = 30.0;
 const PITCH_MAX_HZ: f32 = 4000.0;
@@ -366,8 +368,8 @@ impl Spectrum {
         apply_slope_db(&mut self.db, bin_hz, s.slope_db_per_oct);
         self.resampler.resample(&self.db, &mut snap.spectrum);
         if s.peak_hold {
-            self.peak
-                .push(&self.db, HOP as f32 / self.sample_rate as f32, 0.0);
+            let dt = HOP as f32 / self.sample_rate as f32;
+            self.peak.push(&self.db, dt, PEAK_RELEASE_DB_PER_S);
             self.resampler
                 .resample(self.peak.values(), &mut snap.spectrum_peak);
         }

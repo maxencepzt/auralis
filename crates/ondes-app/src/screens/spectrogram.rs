@@ -89,11 +89,19 @@ pub fn plot(
     let rows = SPECTROGRAM_ROWS as f32;
     let freq_pos = |f: f32| (mapper.row_of_freq(f) + 0.5) / rows;
     let font = theme::mono(10.0);
+    // Labels closer than this along the frequency axis are skipped (Mel/Linear crowd the lows).
+    let (axis_len, min_gap) = if view.vertical {
+        (plot.width(), 34.0)
+    } else {
+        (plot.height(), 14.0)
+    };
+    let mut last = f32::NEG_INFINITY;
     for f in HZ_TICKS {
         let t = freq_pos(f);
-        if !(0.0..=1.0).contains(&t) {
+        if !(0.0..=1.0).contains(&t) || t * axis_len - last < min_gap {
             continue;
         }
+        last = t * axis_len;
         let label = if f >= 1000.0 {
             format!("{}k", fr(f64::from(f / 1000.0), 0))
         } else {
@@ -119,12 +127,14 @@ pub fn plot(
             );
         }
     }
+    last = f32::NEG_INFINITY;
     for octave in 1..=8 {
         let midi = 12 * (octave + 1);
         let t = freq_pos(notes::midi_to_hz(midi as f32, 440.0));
-        if !(0.0..=1.0).contains(&t) {
+        if !(0.0..=1.0).contains(&t) || t * axis_len - last < min_gap {
             continue;
         }
+        last = t * axis_len;
         let name = notes::note_name(midi, notation);
         if view.vertical {
             let x = plot.left() + t * plot.width();
