@@ -27,15 +27,39 @@ pub fn trigger_start(
     level: f32,
     period: Option<f32>,
 ) -> Option<f64> {
-    let _ = (samples, window, trigger, level, period);
-    unimplemented!("contract stub")
+    let latest = samples.len().checked_sub(window)?;
+    // Upward crossings, latest first, as (fractional index, slope).
+    let mut crossings = (0..latest).rev().filter_map(|i| {
+        let (a, b) = (samples[i], samples[i + 1]);
+        (a < level && b >= level).then(|| (i as f64 + f64::from((level - a) / (b - a)), b - a))
+    });
+    match (trigger, period) {
+        (Trigger::Free, _) => None,
+        (Trigger::Note, Some(period)) => {
+            let earliest = latest as f64 - f64::from(period);
+            crossings
+                .take_while(|&(t, _)| t >= earliest)
+                .max_by(|x, y| x.1.total_cmp(&y.1))
+                .map(|(t, _)| t)
+        }
+        _ => crossings.next().map(|(t, _)| t),
+    }
 }
 
 /// Linear interpolation of `samples` over `[start, start + len)` onto `out.len()` evenly
 /// spaced points. Indices outside `samples` clamp to the ends.
 pub fn resample_window(samples: &[f32], start: f64, len: f64, out: &mut [f32]) {
-    let _ = (samples, start, len, out);
-    unimplemented!("contract stub")
+    let Some(last) = samples.len().checked_sub(1) else {
+        out.fill(0.0);
+        return;
+    };
+    let step = len / out.len() as f64;
+    for (j, o) in out.iter_mut().enumerate() {
+        let x = (start + j as f64 * step).clamp(0.0, last as f64);
+        let i = (x as usize).min(last.saturating_sub(1));
+        let next = (i + 1).min(last);
+        *o = samples[i] + (samples[next] - samples[i]) * (x - i as f64) as f32;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -47,6 +71,15 @@ pub struct WaveStats {
 }
 
 pub fn wave_stats(samples: &[f32]) -> WaveStats {
-    let _ = samples;
-    unimplemented!("contract stub")
+    if samples.is_empty() {
+        return WaveStats::default();
+    }
+    let (min, max) = samples
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(lo, hi), &s| (lo.min(s), hi.max(s)));
+    let sum: f64 = samples.iter().map(|&s| f64::from(s)).sum();
+    WaveStats {
+        peak_to_peak: max - min,
+        dc: (sum / samples.len() as f64) as f32,
+    }
 }
