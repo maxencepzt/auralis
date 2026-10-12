@@ -1,4 +1,4 @@
-//! Pure signal processing for Ondes. No I/O, no threads, no UI.
+//! Pure signal processing for Auralis. No I/O, no threads, no UI.
 
 pub mod level;
 pub mod notes;

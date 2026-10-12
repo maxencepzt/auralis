@@ -1,4 +1,4 @@
-use ondes_dsp::level::{Ballistics, MeanSquare, peak, rms, to_db};
+use auralis_dsp::level::{Ballistics, MeanSquare, peak, rms, to_db};
 use std::f32::consts::TAU;
 
 fn sine(freq: f32, amplitude: f32, rate: f32, seconds: f32) -> Vec<f32> {
@@ -31,7 +31,7 @@ fn smoothed_mean_square_converges_to_block_rms() {
 
 #[test]
 fn silence_is_floored() {
-    assert_eq!(to_db(0.0), ondes_dsp::level::SILENCE_DB);
+    assert_eq!(to_db(0.0), auralis_dsp::level::SILENCE_DB);
 }
 
 #[test]

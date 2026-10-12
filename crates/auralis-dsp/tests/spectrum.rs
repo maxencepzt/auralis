@@ -1,8 +1,8 @@
-use ondes_dsp::spectrum::{
+use auralis_dsp::spectrum::{
     Averager, FLOOR_DB, LogResampler, OctaveSmoother, PeakHold, SpectrumAnalyzer, apply_slope_db,
     power_to_db,
 };
-use ondes_dsp::window::{WindowKind, coefficients};
+use auralis_dsp::window::{WindowKind, coefficients};
 use std::f64::consts::TAU;
 
 const RATE: f32 = 48_000.0;

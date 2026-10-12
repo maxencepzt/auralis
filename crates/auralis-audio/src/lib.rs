@@ -1,4 +1,4 @@
-//! Audio capture for Ondes.
+//! Audio capture for Auralis.
 //!
 //! A supervisor thread owns the active source (cpal device or test generator), reopens it
 //! when the selection changes or the device comes back, and hands each new stream's
@@ -85,7 +85,7 @@ impl AudioInput {
             streams: stream_tx,
         };
         thread::Builder::new()
-            .name("ondes-audio-supervisor".into())
+            .name("auralis-audio-supervisor".into())
             .spawn(move || ctx.run(initial, command_rx))?;
         Ok((
             Self {

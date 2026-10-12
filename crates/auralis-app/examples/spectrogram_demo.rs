@@ -1,5 +1,5 @@
 //! Visual check of the wgpu spectrogram with a synthetic signal:
-//! `cargo run -p ondes-app --example spectrogram_demo`.
+//! `cargo run -p auralis-app --example spectrogram_demo`.
 
 #[path = "../src/render/spectrogram.rs"]
 mod spectrogram;

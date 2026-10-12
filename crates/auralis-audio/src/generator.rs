@@ -176,7 +176,7 @@ pub(crate) fn start(params: Arc<GeneratorParams>) -> std::io::Result<(GeneratorT
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = stop.clone();
     let handle = thread::Builder::new()
-        .name("ondes-generator".into())
+        .name("auralis-generator".into())
         .spawn(move || {
             let mut synth = Synth::new(GENERATOR_RATE as f32);
             let start = Instant::now();

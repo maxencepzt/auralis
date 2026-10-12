@@ -1,6 +1,6 @@
 [package]
-name = "ondes-audio"
-description = "Audio capture for Ondes: devices, channel pairs, test generator, reconnection."
+name = "auralis-audio"
+description = "Audio capture for Auralis: devices, channel pairs, test generator, reconnection."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

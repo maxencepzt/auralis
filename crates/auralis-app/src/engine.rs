@@ -5,15 +5,15 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ondes_audio::NewStream;
-use ondes_dsp::level::{MeanSquare, peak};
-use ondes_dsp::pitch::Yin;
-use ondes_dsp::spectrogram::{ColumnMapper, FreqScale};
-use ondes_dsp::spectrum::{
+use auralis_audio::NewStream;
+use auralis_dsp::level::{MeanSquare, peak};
+use auralis_dsp::pitch::Yin;
+use auralis_dsp::spectrogram::{ColumnMapper, FreqScale};
+use auralis_dsp::spectrum::{
     Averager, FLOOR_DB, LogResampler, OctaveSmoother, PeakHold, SpectrumAnalyzer, apply_slope_db,
     power_to_db,
 };
-use ondes_dsp::window::WindowKind;
+use auralis_dsp::window::WindowKind;
 use triple_buffer::{Output, TripleBuffer};
 
 /// Analysis step in frames (5.3 ms at 48 kHz).
@@ -129,7 +129,7 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
     let (mut column_tx, columns) = rtrb::RingBuffer::new(SPECTROGRAM_ROWS * 64);
     let (commands, command_rx) = mpsc::channel();
     thread::Builder::new()
-        .name("ondes-analysis".into())
+        .name("auralis-analysis".into())
         .spawn(move || {
             let mut settings = settings;
             let mut current: Option<NewStream> = None;

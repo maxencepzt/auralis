@@ -1,5 +1,7 @@
 # Projet Ondes : analyseur audio temps réel (application de bureau en Rust)
 
+> Projet renommé **Auralis** le 12/10/2026. Le texte ci-dessous est la demande d'origine, inchangée.
+
 ## Contexte
 
 Je fais de la musique avec des synthétiseurs branchés sur une table de mixage. La table renvoie le son à l'ordinateur en USB, elle apparaît comme une carte son classique. Je veux une application de bureau native (pas une application web) qui affiche en direct tous les outils d'analyse audio, avec des visuels beaux et lisibles, du niveau des plugins pros (FabFilter Pro-Q, iZotope Insight).

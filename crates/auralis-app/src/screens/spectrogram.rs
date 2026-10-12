@@ -1,8 +1,8 @@
 //! Spectrogram screen: axes, color legend and settings around the wgpu renderer.
 
+use auralis_dsp::notes::{self, Notation};
+use auralis_dsp::spectrogram::{ColumnMapper, FreqScale};
 use eframe::egui::{self, Align2, Mesh, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
-use ondes_dsp::notes::{self, Notation};
-use ondes_dsp::spectrogram::{ColumnMapper, FreqScale};
 
 use crate::engine::{F_MAX, F_MIN, SPECTROGRAM_CAPACITY, SPECTROGRAM_ROWS, Snapshot};
 use crate::render::spectrogram::{self as renderer, Palette};

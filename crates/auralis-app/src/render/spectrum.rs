@@ -20,7 +20,7 @@ pub struct Curves<'a> {
     pub db_bottom: f32,
 }
 
-/// Creates GPU resources once; call from `OndesApp::new` with `cc.wgpu_render_state`.
+/// Creates GPU resources once; call from `AuralisApp::new` with `cc.wgpu_render_state`.
 pub fn init(render_state: &egui_wgpu::RenderState) {
     let device = &render_state.device;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {

@@ -1,4 +1,4 @@
-use ondes_dsp::spectrogram::{ColumnMapper, FreqScale};
+use auralis_dsp::spectrogram::{ColumnMapper, FreqScale};
 
 const BIN_HZ: f32 = 48_000.0 / 4096.0;
 const BINS: usize = 2049;

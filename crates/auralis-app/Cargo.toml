@@ -1,18 +1,18 @@
 [package]
-name = "ondes-app"
-description = "Ondes: real-time audio analyzer."
+name = "auralis-app"
+description = "Auralis: real-time audio analyzer."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "ondes"
+name = "auralis"
 path = "src/main.rs"
 
 [dependencies]
-ondes-audio.workspace = true
-ondes-dsp.workspace = true
+auralis-audio.workspace = true
+auralis-dsp.workspace = true
 eframe.workspace = true
 triple_buffer.workspace = true
 rtrb.workspace = true

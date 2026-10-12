@@ -1,5 +1,5 @@
-use ondes_dsp::notes::{Notation, midi_to_hz, nearest_note, note_name, octave, pitch_class};
-use ondes_dsp::pitch::Yin;
+use auralis_dsp::notes::{Notation, midi_to_hz, nearest_note, note_name, octave, pitch_class};
+use auralis_dsp::pitch::Yin;
 use std::f32::consts::TAU;
 
 const RATE: f32 = 48_000.0;

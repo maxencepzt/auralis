@@ -1,6 +1,6 @@
 [package]
-name = "ondes-dsp"
-description = "Pure DSP for Ondes: no I/O, no UI."
+name = "auralis-dsp"
+description = "Pure DSP for Auralis: no I/O, no UI."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,8 +1,8 @@
-//! Needs a real input device: `cargo test -p ondes-audio -- --ignored`.
+//! Needs a real input device: `cargo test -p auralis-audio -- --ignored`.
 
 use std::time::{Duration, Instant};
 
-use ondes_audio::{AudioInput, Selection, Source, Status, list_input_devices};
+use auralis_audio::{AudioInput, Selection, Source, Status, list_input_devices};
 
 #[test]
 #[ignore = "requires an audio input device"]

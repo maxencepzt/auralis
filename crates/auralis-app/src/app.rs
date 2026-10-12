@@ -2,11 +2,11 @@
 
 use std::time::{Duration, Instant};
 
+use auralis_audio::{AudioInput, InputDevice, Selection, Source, Status, Waveform};
+use auralis_dsp::level::{Ballistics, to_db};
+use auralis_dsp::notes::Notation;
+use auralis_dsp::spectrogram::ColumnMapper;
 use eframe::egui::{self, Align, Layout, RichText, Stroke, Ui, vec2};
-use ondes_audio::{AudioInput, InputDevice, Selection, Source, Status, Waveform};
-use ondes_dsp::level::{Ballistics, to_db};
-use ondes_dsp::notes::Notation;
-use ondes_dsp::spectrogram::ColumnMapper;
 
 use crate::engine::{self, AnalysisSettings, Command, Engine, SPECTROGRAM_ROWS, Snapshot};
 use crate::render;
@@ -63,7 +63,7 @@ impl Screen {
     }
 }
 
-pub struct OndesApp {
+pub struct AuralisApp {
     audio: AudioInput,
     engine: Engine,
     snap: Snapshot,
@@ -86,7 +86,7 @@ pub struct OndesApp {
     stats: Stats,
 }
 
-impl OndesApp {
+impl AuralisApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> std::io::Result<Self> {
         theme::install(&cc.egui_ctx);
         let selection = Selection {
@@ -115,7 +115,7 @@ impl OndesApp {
             screen: Screen::Overview,
             show_settings: true,
             selection,
-            devices: ondes_audio::list_input_devices(),
+            devices: auralis_audio::list_input_devices(),
             devices_listed: true,
             peak_display: [Ballistics::new(METER_FALL), Ballistics::new(METER_FALL)],
             rms_display: [Ballistics::new(METER_FALL), Ballistics::new(METER_FALL)],
@@ -181,7 +181,7 @@ impl OndesApp {
             .show_ui(ui, |ui| {
                 // Re-enumerate each time the list opens so newly plugged devices show up.
                 if !self.devices_listed {
-                    self.devices = ondes_audio::list_input_devices();
+                    self.devices = auralis_audio::list_input_devices();
                     self.devices_listed = true;
                 }
                 let is_gen = self.selection.source == Source::Generator;
@@ -523,7 +523,7 @@ impl OndesApp {
     }
 }
 
-impl eframe::App for OndesApp {
+impl eframe::App for AuralisApp {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         if !self.frozen {
             self.snap = *self.engine.snapshots.read();
@@ -641,7 +641,7 @@ fn logo(ui: &mut Ui) {
     ui.painter()
         .add(egui::Shape::line(points, Stroke::new(2.0, SIGNAL)));
     ui.label(
-        RichText::new("Ondes")
+        RichText::new("Auralis")
             .font(egui::FontId::new(18.0, theme::semibold()))
             .color(TEXT),
     );

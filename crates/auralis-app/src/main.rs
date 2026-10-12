@@ -19,15 +19,15 @@ fn main() -> eframe::Result {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Ondes")
+            .with_title("Auralis")
             .with_inner_size([1360.0, 840.0])
             .with_min_inner_size([960.0, 600.0]),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
     eframe::run_native(
-        "Ondes",
+        "Auralis",
         options,
-        Box::new(|cc| Ok(Box::new(app::OndesApp::new(cc)?))),
+        Box::new(|cc| Ok(Box::new(app::AuralisApp::new(cc)?))),
     )
 }

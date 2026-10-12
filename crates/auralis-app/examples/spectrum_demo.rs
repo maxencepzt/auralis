@@ -1,5 +1,5 @@
 //! Visual check of the wgpu spectrum renderer with animated synthetic curves.
-//! Run: `cargo run -p ondes-app --example spectrum_demo`
+//! Run: `cargo run -p auralis-app --example spectrum_demo`
 
 #[path = "../src/render/spectrum.rs"]
 mod spectrum;

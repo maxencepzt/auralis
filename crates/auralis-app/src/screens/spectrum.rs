@@ -1,8 +1,8 @@
 //! Spectrum screen: log-frequency plot, hover readout, settings.
 
+use auralis_dsp::notes::{self, Notation};
+use auralis_dsp::window::WindowKind;
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
-use ondes_dsp::notes::{self, Notation};
-use ondes_dsp::window::WindowKind;
 
 use crate::engine::{AnalysisSettings, ChannelMode, F_MAX, F_MIN, SPECTRUM_POINTS, Snapshot};
 use crate::render;

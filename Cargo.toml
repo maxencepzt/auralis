@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ondes-audio", "crates/ondes-dsp", "crates/ondes-app"]
+members = ["crates/auralis-audio", "crates/auralis-dsp", "crates/auralis-app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,8 +9,8 @@ rust-version = "1.95"
 license = "MIT"
 
 [workspace.dependencies]
-ondes-audio = { path = "crates/ondes-audio" }
-ondes-dsp = { path = "crates/ondes-dsp" }
+auralis-audio = { path = "crates/auralis-audio" }
+auralis-dsp = { path = "crates/auralis-dsp" }
 
 cpal = "0.18.2"
 rtrb = "0.4.0"
