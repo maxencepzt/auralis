@@ -82,10 +82,12 @@ fn fixed_range(device: &cpal::Device, config: &cpal::SupportedStreamConfig) -> O
 }
 
 /// Opens `id` and streams channels `pair` (0-based, clamped to the device) as interleaved
-/// stereo f32. `alive` is cleared when the device goes away.
+/// stereo f32, plus `pair_b` into a second, frame-aligned ring when given. `alive` is cleared
+/// when the device goes away.
 pub(crate) fn open(
     id: &str,
     pair: (u16, u16),
+    pair_b: Option<(u16, u16)>,
     buffer_frames: Option<u32>,
     alive: Arc<AtomicBool>,
     dropped: Arc<AtomicU64>,
@@ -96,15 +98,25 @@ pub(crate) fn open(
     let config = supported.config();
     let channels = usize::from(config.channels.max(1));
     let last = channels - 1;
-    let pick = (usize::from(pair.0).min(last), usize::from(pair.1).min(last));
+    let clamp = |(l, r): (u16, u16)| (usize::from(l).min(last), usize::from(r).min(last));
+    let pick = clamp(pair);
+    let pick_b = pair_b.map(clamp);
     let input_latency_us = Arc::new(AtomicU32::new(0));
 
     let try_build = |config: cpal::StreamConfig| {
         let (producer, consumer) = RingBuffer::new(ring_capacity(config.sample_rate));
+        let (b, consumer_b) = match pick_b {
+            Some(pick_b) => {
+                let (p, c) = RingBuffer::new(ring_capacity(config.sample_rate));
+                (Some((p, pick_b)), Some(c))
+            }
+            None => (None, None),
+        };
         let args = (
             producer,
             channels,
             pick,
+            b,
             dropped.clone(),
             input_latency_us.clone(),
         );
@@ -130,7 +142,7 @@ pub(crate) fn open(
             SampleFormat::U16 => build::<u16>(&device, config, args, on_error),
             _ => Err(ErrorKind::UnsupportedConfig.into()),
         }?;
-        Ok::<_, cpal::Error>((stream, consumer))
+        Ok::<_, cpal::Error>((stream, consumer, consumer_b))
     };
 
     let fixed = buffer_frames
@@ -140,7 +152,7 @@ pub(crate) fn open(
             ..config
         });
     // ASIO drivers may also require a step cpal does not expose: fall back to the default size.
-    let (stream, consumer) = match fixed.map(try_build) {
+    let (stream, consumer, consumer_b) = match fixed.map(try_build) {
         Some(Ok(built)) => built,
         Some(Err(e)) => {
             tracing::warn!(%e, "buffer size refused, using the driver default");
@@ -162,7 +174,7 @@ pub(crate) fn open(
     Ok((
         stream,
         NewStream {
-            consumer_b: None,
+            consumer_b,
             consumer,
             info,
             input_latency_us,
@@ -174,6 +186,7 @@ type CallbackArgs = (
     Producer<f32>,
     usize,
     (usize, usize),
+    Option<(Producer<f32>, (usize, usize))>,
     Arc<AtomicU64>,
     Arc<AtomicU32>,
 );
@@ -181,7 +194,7 @@ type CallbackArgs = (
 fn build<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
-    (mut producer, channels, (l, r), dropped, latency_us): CallbackArgs,
+    (mut producer, channels, (l, r), mut b, dropped, latency_us): CallbackArgs,
     on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream, cpal::Error>
 where
@@ -197,9 +210,19 @@ where
             let delay = ts.callback.duration_since(ts.capture).as_micros();
             latency_us.store(u32::try_from(delay).unwrap_or(u32::MAX), Ordering::Relaxed);
             let frames = data.len() / channels;
-            let n = frames.min(producer.slots() / 2);
+            let slots_b = b.as_ref().map_or(usize::MAX, |(p, _)| p.slots());
+            let n = frames.min(producer.slots() / 2).min(slots_b / 2);
             if n < frames {
                 dropped.fetch_add((frames - n) as u64, Ordering::Relaxed);
+            }
+            // B first: once a reader sees N frames in the main ring, B already holds them too.
+            if let Some((pb, (bl, br))) = &mut b
+                && let Ok(chunk) = pb.write_chunk_uninit(n * 2)
+            {
+                chunk.fill_from_iter(
+                    data.chunks_exact(channels)
+                        .flat_map(|f| [f[*bl].to_sample::<f32>(), f[*br].to_sample::<f32>()]),
+                );
             }
             if let Ok(chunk) = producer.write_chunk_uninit(n * 2) {
                 chunk.fill_from_iter(

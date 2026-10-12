@@ -184,7 +184,7 @@ impl Supervisor {
 
     fn open(&self, sel: &Selection) -> Result<(Active, NewStream), String> {
         match &sel.source {
-            Source::Generator => generator::start(self.generator.clone())
+            Source::Generator => generator::start(self.generator.clone(), sel.pair_b.is_some())
                 .map(|(t, s)| (Active::Generator(t), s))
                 .map_err(|e| e.to_string()),
             Source::Device { id, .. } => {
@@ -192,6 +192,7 @@ impl Supervisor {
                 device::open(
                     id,
                     sel.pair,
+                    sel.pair_b,
                     sel.buffer_frames,
                     alive.clone(),
                     self.dropped.clone(),

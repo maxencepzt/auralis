@@ -43,6 +43,48 @@ fn first_input_device_streams_samples() {
     assert!(matches!(audio.status(), Status::Running(_)));
 }
 
+#[test]
+#[ignore = "requires an audio input device"]
+fn comparison_pair_is_frame_aligned() {
+    let d = list_input_devices()
+        .into_iter()
+        .next()
+        .expect("no input device");
+    let (audio, streams) = AudioInput::start(Selection {
+        source: Source::Device {
+            id: d.id,
+            name: d.name,
+        },
+        pair: (0, 1),
+        pair_b: Some((0, 1)),
+        buffer_frames: None,
+    })
+    .unwrap();
+    let mut stream = streams.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut b = stream.consumer_b.take().expect("no B consumer");
+
+    let drain = |c: &mut rtrb::Consumer<f32>| {
+        let n = c.slots();
+        c.read_chunk(n).unwrap().commit_all();
+        n
+    };
+    let (mut total_a, mut total_b) = (0, 0);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(500) {
+        total_a += drain(&mut stream.consumer);
+        total_b += drain(&mut b);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Stop the stream, then collect what is left in both rings.
+    drop(audio);
+    std::thread::sleep(Duration::from_millis(300));
+    total_a += drain(&mut stream.consumer);
+    total_b += drain(&mut b);
+    println!("A {total_a} samples, B {total_b} samples");
+    assert!(total_a > 0);
+    assert_eq!(total_a, total_b);
+}
+
 #[cfg(all(windows, feature = "asio"))]
 #[test]
 #[ignore = "requires an ASIO driver"]
