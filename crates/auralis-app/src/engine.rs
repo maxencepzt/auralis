@@ -1107,5 +1107,4 @@ mod tests {
         // About 2 s were buffered.
         assert!((80_000..=120_000).contains(&frames), "{frames} frames");
     }
-
 }
