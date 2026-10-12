@@ -19,6 +19,9 @@ use crate::settings::{self, Settings};
 use crate::theme::{self, ALERT, BORDER, PEAK, SIGNAL, TEXT, TEXT_MUTED, TEXT_SECONDARY, fr};
 use crate::widgets;
 
+/// How long a top-bar status message stays.
+const TOAST_DURATION: Duration = Duration::from_secs(6);
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Overview,
@@ -292,7 +295,9 @@ impl AuralisApp {
                 }
                 let record = ui
                     .button(RichText::new("● 30 s").color(ALERT))
-                    .on_hover_text("Enregistrer les 30 dernières secondes en WAV (dossier Musique / Auralis)");
+                    .on_hover_text(
+                        "Enregistrer les 30 dernières secondes en WAV (dossier Musique / Auralis)",
+                    );
                 if record.clicked() {
                     let _ = self.engine.commands.send(Command::SaveRecording);
                     self.toast = Some(("Enregistrement…".into(), TEXT_MUTED, Instant::now()));
