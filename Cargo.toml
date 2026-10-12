@@ -18,7 +18,6 @@ thiserror = "2.0.21"
 realfft = "3.5.0"
 ebur128 = "0.1.10"
 eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "wayland", "x11"] }
-egui-wgpu = "0.36.2"
 triple_buffer = "9.0.0"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 serde = { version = "1.0.229", features = ["derive"] }

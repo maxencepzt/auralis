@@ -2,6 +2,7 @@
 
 mod app;
 mod engine;
+mod render;
 mod theme;
 mod widgets;
 
