@@ -7,12 +7,12 @@
 mod device;
 mod generator;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-pub use device::{InputDevice, list_input_devices};
+pub use device::{InputDevice, buffer_size_range, list_input_devices};
 pub use generator::{GENERATOR_BLOCK, GENERATOR_RATE, GeneratorParams, Synth, Waveform};
 
 const RETRY_INTERVAL: Duration = Duration::from_millis(500);
@@ -32,6 +32,8 @@ pub struct Selection {
     pub source: Source,
     /// 0-based channels sent to L and R.
     pub pair: (u16, u16),
+    /// Requested frames per callback (ASIO); None = driver default.
+    pub buffer_frames: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +50,8 @@ pub struct StreamInfo {
 pub struct NewStream {
     pub consumer: rtrb::Consumer<f32>,
     pub info: StreamInfo,
+    /// Capture → callback delay reported by the driver, in µs, updated every callback (0 when unknown / generator).
+    pub input_latency_us: Arc<AtomicU32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,9 +180,15 @@ impl Supervisor {
                 .map_err(|e| e.to_string()),
             Source::Device { id, .. } => {
                 let alive = Arc::new(AtomicBool::new(true));
-                device::open(id, sel.pair, alive.clone(), self.dropped.clone())
-                    .map(|(stream, s)| (Active::Device(stream, alive), s))
-                    .map_err(|e| e.to_string())
+                device::open(
+                    id,
+                    sel.pair,
+                    sel.buffer_frames,
+                    alive.clone(),
+                    self.dropped.clone(),
+                )
+                .map(|(stream, s)| (Active::Device(stream, alive), s))
+                .map_err(|e| e.to_string())
             }
         }
     }

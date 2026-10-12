@@ -16,6 +16,7 @@ fn first_input_device_streams_samples() {
             name: d.name.clone(),
         },
         pair: (0, 1),
+        buffer_frames: None,
     })
     .unwrap();
     let mut stream = streams.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -31,6 +32,29 @@ fn first_input_device_streams_samples() {
         std::thread::sleep(Duration::from_millis(10));
     }
     let expected = stream.info.sample_rate as usize; // 0.5 s of stereo
+    println!(
+        "input latency: {} µs",
+        stream
+            .input_latency_us
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
     assert!(samples > expected / 2, "only {samples} samples in 0.5 s");
     assert!(matches!(audio.status(), Status::Running(_)));
+}
+
+#[cfg(all(windows, feature = "asio"))]
+#[test]
+#[ignore = "requires an ASIO driver"]
+fn lists_asio_devices() {
+    let asio: Vec<_> = list_input_devices()
+        .into_iter()
+        .filter(|d| d.host == "ASIO")
+        .collect();
+    for d in &asio {
+        println!(
+            "{d:?} buffer range {:?}",
+            auralis_audio::buffer_size_range(&d.id)
+        );
+    }
+    println!("{} ASIO input(s)", asio.len());
 }

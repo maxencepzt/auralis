@@ -10,3 +10,7 @@ license.workspace = true
 cpal.workspace = true
 rtrb.workspace = true
 tracing.workspace = true
+
+[features]
+# ASIO host on Windows (needs libclang + the Steinberg SDK at build time).
+asio = ["cpal/asio"]
