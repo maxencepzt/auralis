@@ -13,6 +13,9 @@ pub const GENERATOR_RATE: u32 = 48_000;
 /// Frames per simulated callback.
 pub const GENERATOR_BLOCK: u32 = 256;
 const SWEEP_SECONDS: f32 = 10.0;
+/// Comparison signal: a perfect fifth above the main one, 6 dB lower.
+const B_FREQ_RATIO: f32 = 1.5;
+const B_GAIN: f32 = 0.501_187_2; // -6 dB
 
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -172,14 +175,25 @@ impl Drop for GeneratorThread {
     }
 }
 
-pub(crate) fn start(params: Arc<GeneratorParams>) -> std::io::Result<(GeneratorThread, NewStream)> {
+/// `with_b` also feeds `NewStream::consumer_b`, frame-aligned with the main signal.
+pub(crate) fn start(
+    params: Arc<GeneratorParams>,
+    with_b: bool,
+) -> std::io::Result<(GeneratorThread, NewStream)> {
     let (mut producer, consumer) = RingBuffer::new(ring_capacity(GENERATOR_RATE));
+    let (mut producer_b, consumer_b) = if with_b {
+        let (p, c) = RingBuffer::new(ring_capacity(GENERATOR_RATE));
+        (Some(p), Some(c))
+    } else {
+        (None, None)
+    };
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = stop.clone();
     let handle = thread::Builder::new()
         .name("auralis-generator".into())
         .spawn(move || {
             let mut synth = Synth::new(GENERATOR_RATE as f32);
+            let mut synth_b = Synth::new(GENERATOR_RATE as f32);
             let start = Instant::now();
             let mut produced: u64 = 0;
             while !stop_flag.load(Ordering::Relaxed) {
@@ -188,13 +202,24 @@ pub(crate) fn start(params: Arc<GeneratorParams>) -> std::io::Result<(GeneratorT
                 while produced + u64::from(GENERATOR_BLOCK) <= due {
                     let (w, f) = (params.waveform(), params.freq_hz());
                     let amp = 10f32.powf(params.level_db() / 20.0);
-                    let block = (0..GENERATOR_BLOCK).flat_map(|_| {
-                        let s = synth.next(w, f, amp);
-                        [s, s]
-                    });
-                    let n = (GENERATOR_BLOCK as usize * 2).min(producer.slots());
-                    if let Ok(chunk) = producer.write_chunk_uninit(n) {
-                        chunk.fill_from_iter(block);
+                    let slots_b = producer_b.as_ref().map_or(usize::MAX, |p| p.slots());
+                    let n = (GENERATOR_BLOCK as usize)
+                        .min(producer.slots() / 2)
+                        .min(slots_b / 2);
+                    // B first: once a reader sees N frames in the main ring, B already holds them too.
+                    if let Some(pb) = &mut producer_b
+                        && let Ok(chunk) = pb.write_chunk_uninit(n * 2)
+                    {
+                        chunk.fill_from_iter((0..n).flat_map(|_| {
+                            let s = synth_b.next(w, f * B_FREQ_RATIO, amp * B_GAIN);
+                            [s, s]
+                        }));
+                    }
+                    if let Ok(chunk) = producer.write_chunk_uninit(n * 2) {
+                        chunk.fill_from_iter((0..n).flat_map(|_| {
+                            let s = synth.next(w, f, amp);
+                            [s, s]
+                        }));
                     }
                     produced += u64::from(GENERATOR_BLOCK);
                 }
@@ -213,7 +238,7 @@ pub(crate) fn start(params: Arc<GeneratorParams>) -> std::io::Result<(GeneratorT
             handle: Some(handle),
         },
         NewStream {
-            consumer_b: None,
+            consumer_b,
             consumer,
             info,
             input_latency_us: Arc::new(AtomicU32::new(0)),
@@ -246,5 +271,41 @@ mod tests {
             let p = peak_of(w, 440.0);
             assert!(p > 0.05 && p <= 0.13, "{w:?} peak {p}");
         }
+    }
+
+    #[test]
+    fn b_signal_only_when_requested() {
+        let (_t, s) = start(Arc::new(GeneratorParams::default()), false).unwrap();
+        assert!(s.consumer_b.is_none());
+        let (_t, s) = start(Arc::new(GeneratorParams::default()), true).unwrap();
+        assert!(s.consumer_b.is_some());
+    }
+
+    #[test]
+    fn b_is_frame_aligned_and_6db_lower() {
+        let params = Arc::new(GeneratorParams::default());
+        let (thread, mut s) = start(params.clone(), true).unwrap();
+        let mut b = s.consumer_b.take().unwrap();
+        let mut seen = 0;
+        while seen < 4 * GENERATOR_BLOCK as usize * 2 {
+            let a = s.consumer.slots();
+            // B is written first, so it never lags behind what A shows.
+            assert!(b.slots() >= a, "B {} < A {a}", b.slots());
+            seen = a;
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(thread);
+        let (a, bs) = (s.consumer.slots(), b.slots());
+        assert_eq!(a, bs);
+        assert_eq!(a % 2, 0);
+
+        let peak = |c: &mut rtrb::Consumer<f32>| {
+            let chunk = c.read_chunk(a).unwrap();
+            let (x, y) = chunk.as_slices();
+            x.iter().chain(y).fold(0f32, |m, v| m.max(v.abs()))
+        };
+        let amp = 10f32.powf(params.level_db() / 20.0);
+        assert!((peak(&mut s.consumer) - amp).abs() < 1e-3);
+        assert!((peak(&mut b) - amp * B_GAIN).abs() < 1e-3);
     }
 }
