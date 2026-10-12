@@ -11,6 +11,8 @@ use crate::widgets::segmented;
 
 pub const DB_TOP: f32 = 0.0;
 pub const DB_BOTTOM: f32 = -96.0;
+/// Below this YIN clarity the fundamental tag is hidden (noise, chords).
+const PITCH_LABEL_CLARITY: f32 = 0.8;
 const MAJOR_FREQS: [f32; 10] = [
     20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0, 20_000.0,
 ];
@@ -180,7 +182,11 @@ pub fn plot(
         }
     }
 
-    if let Some(f0) = snap.fundamental_hz.filter(|f| (F_MIN..F_MAX).contains(f)) {
+    let f0 = snap
+        .pitch
+        .filter(|p| p.clarity >= PITCH_LABEL_CLARITY)
+        .map(|p| p.freq_hz);
+    if let Some(f0) = f0.filter(|f| (F_MIN..F_MAX).contains(f)) {
         let x = freq_to_x(plot, f0);
         let y = db_to_y(plot, curve_at(&snap.spectrum, f0));
         painter.circle_filled(pos2(x, y), 3.0, SIGNAL);

@@ -160,3 +160,47 @@ impl Yin {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Algorithm {
+    #[default]
+    Yin,
+    /// Normalized autocorrelation peak.
+    Autocorrelation,
+    /// Strongest spectral peak, refined by interpolation.
+    FftPeak,
+}
+
+/// The three algorithms behind one interface; allocation-free `detect` after `new`.
+pub struct PitchDetector {}
+
+impl PitchDetector {
+    /// `window` samples per detection; must cover at least two periods of `min_hz`.
+    pub fn new(
+        algorithm: Algorithm,
+        sample_rate: f32,
+        window: usize,
+        min_hz: f32,
+        max_hz: f32,
+    ) -> Self {
+        let _ = (algorithm, sample_rate, window, min_hz, max_hz);
+        unimplemented!("contract stub")
+    }
+
+    pub fn window(&self) -> usize {
+        unimplemented!("contract stub")
+    }
+
+    /// `frame.len() == window()`. `None` for silence, noise or out-of-range pitch.
+    pub fn detect(&mut self, frame: &[f32]) -> Option<Pitch> {
+        let _ = frame;
+        unimplemented!("contract stub")
+    }
+}
+
+/// Levels in dB of harmonics 1..=`out.len()` of `f0`: maximum of `power` (linear power
+/// spectrum, as from `SpectrumAnalyzer`) within ±3 % of k·f0. `FLOOR_DB` above Nyquist.
+pub fn harmonic_levels(power: &[f32], bin_hz: f32, f0: f32, out: &mut [f32]) {
+    let _ = (power, bin_hz, f0, out);
+    unimplemented!("contract stub")
+}

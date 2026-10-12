@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use auralis_audio::NewStream;
 use auralis_dsp::level::{MeanSquare, peak};
-use auralis_dsp::pitch::Yin;
+use auralis_dsp::pitch::{Algorithm, Pitch, Yin};
+use auralis_dsp::scope::{Trigger, WaveStats};
 use auralis_dsp::spectrogram::{ColumnMapper, FreqScale};
 use auralis_dsp::spectrum::{
     Averager, FLOOR_DB, LogResampler, OctaveSmoother, PeakHold, SpectrumAnalyzer, apply_slope_db,
@@ -43,6 +44,60 @@ const PITCH_MIN_HZ: f32 = 30.0;
 const PITCH_MAX_HZ: f32 = 4000.0;
 const PITCH_MIN_CLARITY: f32 = 0.8;
 
+/// Points of each oscilloscope trace in the snapshot.
+pub const SCOPE_POINTS: usize = 2048;
+pub const SCOPE_DIVISIONS_X: f32 = 10.0;
+pub const SCOPE_DIVISIONS_Y: f32 = 8.0;
+/// Harmonics H1..H16 shown by the tuner.
+pub const HARMONICS: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PitchRange {
+    #[default]
+    Auto,
+    /// 30 to 500 Hz.
+    Bass,
+    /// 80 to 4000 Hz.
+    Lead,
+}
+
+impl PitchRange {
+    pub fn hz(self) -> (f32, f32) {
+        match self {
+            PitchRange::Auto => (30.0, 4000.0),
+            PitchRange::Bass => (30.0, 500.0),
+            PitchRange::Lead => (80.0, 4000.0),
+        }
+    }
+}
+
+/// Shared pitch detection (spectrum label, scope trigger, tuner).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct PitchSettings {
+    pub algorithm: Algorithm,
+    pub range: PitchRange,
+    /// `Sum` (L+R), `Left` or `Right`.
+    pub channel: ChannelMode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScopeSettings {
+    pub trigger: Trigger,
+    /// Trigger level, linear (−1..1).
+    pub level: f32,
+    pub ms_per_div: f32,
+}
+
+impl Default for ScopeSettings {
+    fn default() -> Self {
+        Self {
+            trigger: Trigger::Note,
+            level: 0.0,
+            ms_per_div: 2.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ChannelMode {
     /// Average of the L and R power spectra.
@@ -66,6 +121,8 @@ pub struct AnalysisSettings {
     pub averaging_ms: f32,
     pub peak_hold: bool,
     pub spectrogram_scale: FreqScale,
+    pub pitch: PitchSettings,
+    pub scope: ScopeSettings,
 }
 
 impl Default for AnalysisSettings {
@@ -79,6 +136,8 @@ impl Default for AnalysisSettings {
             averaging_ms: 100.0,
             peak_hold: true,
             spectrogram_scale: FreqScale::Log,
+            pitch: PitchSettings::default(),
+            scope: ScopeSettings::default(),
         }
     }
 }
@@ -103,7 +162,15 @@ pub struct Snapshot {
     /// Spectrum in dB at [`SPECTRUM_POINTS`] log-spaced frequencies.
     pub spectrum: [f32; SPECTRUM_POINTS],
     pub spectrum_peak: [f32; SPECTRUM_POINTS],
-    pub fundamental_hz: Option<f32>,
+    /// Shared pitch detector output, whatever its clarity.
+    pub pitch: Option<Pitch>,
+    /// Harmonic levels in dB (H1 first) of the detected pitch.
+    pub harmonics_db: [f32; HARMONICS],
+    /// Oscilloscope window for L and R, [`SCOPE_POINTS`] samples over 10 divisions.
+    pub scope: [[f32; SCOPE_POINTS]; 2],
+    /// False when the trigger found nothing and the window free-runs.
+    pub scope_triggered: bool,
+    pub scope_stats: [WaveStats; 2],
     /// Bumped whenever previously sent spectrogram columns become invalid.
     pub spectrogram_generation: u32,
     pub columns_per_s: f32,
@@ -119,7 +186,11 @@ impl Default for Snapshot {
             sample_rate: 48_000,
             spectrum: [FLOOR_DB; SPECTRUM_POINTS],
             spectrum_peak: [FLOOR_DB; SPECTRUM_POINTS],
-            fundamental_hz: None,
+            pitch: None,
+            harmonics_db: [FLOOR_DB; HARMONICS],
+            scope: [[0.0; SCOPE_POINTS]; 2],
+            scope_triggered: false,
+            scope_stats: [WaveStats::default(); 2],
             spectrogram_generation: 0,
             columns_per_s: COLUMN_RATE_TARGET,
         }
@@ -376,7 +447,10 @@ impl Spectrum {
     fn write(&self, snap: &mut Snapshot) {
         snap.spectrum = *self.live;
         snap.spectrum_peak = *self.live_peak;
-        snap.fundamental_hz = self.fundamental_hz;
+        snap.pitch = self.fundamental_hz.map(|freq_hz| Pitch {
+            freq_hz,
+            clarity: 1.0,
+        });
     }
 
     fn process(&mut self, history: &History, columns: &mut rtrb::Producer<f32>) {

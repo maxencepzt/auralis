@@ -3,6 +3,7 @@
 pub mod level;
 pub mod notes;
 pub mod pitch;
+pub mod scope;
 pub mod spectrogram;
 pub mod spectrum;
 pub mod window;

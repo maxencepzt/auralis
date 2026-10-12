@@ -30,6 +30,8 @@ sysinfo = { version = "0.39.6", default-features = false, features = ["system"] 
 [profile.dev.package."*"]
 # DSP and wgpu are unusably slow unoptimized; keep our own crates debuggable.
 opt-level = 2
+# Dependency debug info costs gigabytes of disk for nothing we step into.
+debug = false
 
 [profile.release]
 lto = "thin"
