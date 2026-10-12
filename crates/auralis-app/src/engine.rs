@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use auralis_audio::NewStream;
 use auralis_dsp::level::{MeanSquare, peak};
-use auralis_dsp::pitch::{Algorithm, Pitch, Yin};
-use auralis_dsp::scope::{Trigger, WaveStats};
+use auralis_dsp::pitch::{Algorithm, Pitch, PitchDetector, harmonic_levels};
+use auralis_dsp::scope::{Trigger, WaveStats, resample_window, trigger_start, wave_stats};
 use auralis_dsp::spectrogram::{ColumnMapper, FreqScale};
 use auralis_dsp::spectrum::{
     Averager, FLOOR_DB, LogResampler, OctaveSmoother, PeakHold, SpectrumAnalyzer, apply_slope_db,
@@ -39,10 +39,10 @@ pub const SPECTROGRAM_CAPACITY: u32 = 6000;
 const COLUMN_RATE_TARGET: f32 = 90.0;
 /// Slow fall so start-up transients and old notes don't stay on screen forever.
 const PEAK_RELEASE_DB_PER_S: f32 = 6.0;
-const PITCH_EVERY_FRAMES: u32 = 1024;
-const PITCH_MIN_HZ: f32 = 30.0;
-const PITCH_MAX_HZ: f32 = 4000.0;
-const PITCH_MIN_CLARITY: f32 = 0.8;
+const PITCH_EVERY_FRAMES: u32 = 512;
+const HARMONICS_EVERY_FRAMES: u32 = 2048;
+/// Spectrum used for the tuner's harmonic levels (5.9 Hz bins at 48 kHz).
+const HARMONICS_FFT: usize = 8192;
 
 /// Points of each oscilloscope trace in the snapshot.
 pub const SCOPE_POINTS: usize = 2048;
@@ -218,6 +218,8 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
             let mut peak_acc = [0f32; 2];
             let mut history = History::default();
             let mut spectrum = Spectrum::new(settings, 48_000);
+            let mut pitch = PitchStage::new(settings.pitch, 48_000);
+            let mut scope = ScopeStage::new(settings.scope);
             let mut generation = 0;
             loop {
                 for cmd in command_rx.try_iter() {
@@ -229,8 +231,15 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
                             {
                                 generation += 1;
                             }
+                            let rate = spectrum.sample_rate;
+                            if spectrum_part(&new) != spectrum_part(&settings) {
+                                spectrum = Spectrum::new(new, rate);
+                            }
+                            if new.pitch != settings.pitch {
+                                pitch = PitchStage::new(new.pitch, rate);
+                            }
+                            scope.settings = new.scope;
                             settings = new;
-                            spectrum = Spectrum::new(settings, spectrum.sample_rate);
                         }
                         Command::Settings(_) => {}
                         Command::ResetPeaks => spectrum.peak.reset(),
@@ -242,6 +251,7 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
                         ms = [MeanSquare::new(RMS_TIME_CONSTANT_S, rate as f32); 2];
                         history = History::default();
                         spectrum = Spectrum::new(settings, rate);
+                        pitch = PitchStage::new(settings.pitch, rate);
                         generation += 1;
                         current = Some(s);
                     }
@@ -287,15 +297,20 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
                         }
                         history.push(&channel, n);
                         spectrum.advance(n as u32);
+                        pitch.advance(n as u32);
                     }
                 }
                 chunk.commit_all();
 
                 spectrum.process(&history, &mut column_tx);
+                pitch.process(&history);
+                scope.process(&history, s.info.sample_rate, pitch.result);
                 // The triple buffer rotates three snapshots: every field is rewritten on each
                 // publish, otherwise a stale value from two publishes ago would reappear.
                 let snap = input.input_buffer_mut();
                 spectrum.write(snap);
+                pitch.write(snap);
+                scope.write(snap);
                 let rate = f64::from(s.info.sample_rate);
                 let driver_s = f64::from(s.input_latency_us.load(Ordering::Relaxed)) / 1e6;
                 let backlog_s = (s.consumer.slots() / 2) as f64 / rate;
@@ -359,7 +374,7 @@ impl History {
     }
 }
 
-/// Spectrum, spectrogram and pitch state. Everything is allocated in `new`.
+/// Spectrum and spectrogram state. Everything is allocated in `new`.
 struct Spectrum {
     settings: AnalysisSettings,
     sample_rate: u32,
@@ -377,16 +392,12 @@ struct Spectrum {
     mapper: ColumnMapper,
     column: Vec<f32>,
     hops_per_column: u32,
-    /// New frames since the last spectrum, column and pitch update.
+    /// New frames since the last spectrum and column update.
     since_spectrum: u32,
     since_column: u32,
-    since_pitch: u32,
-    yin: Yin,
-    pitch_frame: Vec<f32>,
     /// Latest results, copied into every published snapshot.
     live: Box<[f32; SPECTRUM_POINTS]>,
     live_peak: Box<[f32; SPECTRUM_POINTS]>,
-    fundamental_hz: Option<f32>,
 }
 
 impl Spectrum {
@@ -402,7 +413,6 @@ impl Spectrum {
         } else {
             F_MIN
         };
-        let pitch_window = ((2.0 * rate / PITCH_MIN_HZ) as usize).next_power_of_two();
         Self {
             settings,
             sample_rate,
@@ -424,12 +434,8 @@ impl Spectrum {
             hops_per_column: (rate / HOP as f32 / COLUMN_RATE_TARGET).round().max(1.0) as u32,
             since_spectrum: 0,
             since_column: 0,
-            since_pitch: 0,
-            yin: Yin::new(rate, pitch_window, PITCH_MIN_HZ, PITCH_MAX_HZ),
-            pitch_frame: vec![0.0; pitch_window],
             live: Box::new([FLOOR_DB; SPECTRUM_POINTS]),
             live_peak: Box::new([FLOOR_DB; SPECTRUM_POINTS]),
-            fundamental_hz: None,
         }
     }
 
@@ -440,17 +446,12 @@ impl Spectrum {
     fn advance(&mut self, frames: u32) {
         self.since_spectrum += frames;
         self.since_column += frames;
-        self.since_pitch += frames;
     }
 
     /// Recomputes whatever is due on the newest samples.
     fn write(&self, snap: &mut Snapshot) {
         snap.spectrum = *self.live;
         snap.spectrum_peak = *self.live_peak;
-        snap.pitch = self.fundamental_hz.map(|freq_hz| Pitch {
-            freq_hz,
-            clarity: 1.0,
-        });
     }
 
     fn process(&mut self, history: &History, columns: &mut rtrb::Producer<f32>) {
@@ -503,15 +504,151 @@ impl Spectrum {
             self.resampler
                 .resample(self.peak.values(), &mut self.live_peak[..]);
         }
+    }
+}
 
+/// Spectrum-related settings; a change in any of them rebuilds the spectrum stage.
+fn spectrum_part(s: &AnalysisSettings) -> impl PartialEq {
+    (
+        s.fft_size,
+        s.window,
+        s.smoothing,
+        s.slope_db_per_oct,
+        s.channel,
+        s.averaging_ms,
+        s.peak_hold,
+        s.spectrogram_scale,
+    )
+}
+
+/// Shared pitch detection and the tuner's harmonic levels.
+struct PitchStage {
+    channel: ChannelMode,
+    detector: PitchDetector,
+    frame: Vec<f32>,
+    analyzer: SpectrumAnalyzer,
+    harmonic_frame: Vec<f32>,
+    power: Vec<f32>,
+    bin_hz: f32,
+    since_pitch: u32,
+    since_harmonics: u32,
+    result: Option<Pitch>,
+    harmonics: [f32; HARMONICS],
+}
+
+impl PitchStage {
+    fn new(settings: PitchSettings, sample_rate: u32) -> Self {
+        let rate = sample_rate as f32;
+        let (min_hz, max_hz) = settings.range.hz();
+        // Two periods of the lowest note for the time-domain methods; the FFT peak needs
+        // finer bins, so it gets a longer window.
+        let periods = if settings.algorithm == Algorithm::FftPeak {
+            8.0
+        } else {
+            2.0
+        };
+        let window = ((periods * rate / min_hz) as usize)
+            .next_power_of_two()
+            .min(MAX_FFT);
+        let channel = match settings.channel {
+            ChannelMode::Left | ChannelMode::Right => settings.channel,
+            _ => ChannelMode::Mid,
+        };
+        Self {
+            channel,
+            detector: PitchDetector::new(settings.algorithm, rate, window, min_hz, max_hz),
+            frame: vec![0.0; window],
+            analyzer: SpectrumAnalyzer::new(HARMONICS_FFT, WindowKind::FlatTop),
+            harmonic_frame: vec![0.0; HARMONICS_FFT],
+            power: vec![0.0; HARMONICS_FFT / 2 + 1],
+            bin_hz: rate / HARMONICS_FFT as f32,
+            since_pitch: 0,
+            since_harmonics: 0,
+            result: None,
+            harmonics: [FLOOR_DB; HARMONICS],
+        }
+    }
+
+    fn advance(&mut self, frames: u32) {
+        self.since_pitch += frames;
+        self.since_harmonics += frames;
+    }
+
+    fn process(&mut self, history: &History) {
         if self.since_pitch >= PITCH_EVERY_FRAMES {
             self.since_pitch = 0;
-            history.latest(ChannelMode::Mid, &mut self.pitch_frame);
-            self.fundamental_hz = self
-                .yin
-                .detect(&self.pitch_frame)
-                .filter(|p| p.clarity >= PITCH_MIN_CLARITY)
-                .map(|p| p.freq_hz);
+            history.latest(self.channel, &mut self.frame);
+            self.result = self.detector.detect(&self.frame);
         }
+        if self.since_harmonics >= HARMONICS_EVERY_FRAMES {
+            self.since_harmonics = 0;
+            match self.result {
+                Some(p) => {
+                    history.latest(self.channel, &mut self.harmonic_frame);
+                    self.analyzer.process(&self.harmonic_frame, &mut self.power);
+                    harmonic_levels(&self.power, self.bin_hz, p.freq_hz, &mut self.harmonics);
+                }
+                None => self.harmonics = [FLOOR_DB; HARMONICS],
+            }
+        }
+    }
+
+    fn write(&self, snap: &mut Snapshot) {
+        snap.pitch = self.result;
+        snap.harmonics_db = self.harmonics;
+    }
+}
+
+/// Oscilloscope: triggered window of L and R resampled to [`SCOPE_POINTS`].
+struct ScopeStage {
+    settings: ScopeSettings,
+    left: Vec<f32>,
+    right: Vec<f32>,
+    out: Box<[[f32; SCOPE_POINTS]; 2]>,
+    triggered: bool,
+    stats: [WaveStats; 2],
+}
+
+impl ScopeStage {
+    fn new(settings: ScopeSettings) -> Self {
+        Self {
+            settings,
+            left: vec![0.0; MAX_FFT],
+            right: vec![0.0; MAX_FFT],
+            out: Box::new([[0.0; SCOPE_POINTS]; 2]),
+            triggered: false,
+            stats: [WaveStats::default(); 2],
+        }
+    }
+
+    fn process(&mut self, history: &History, sample_rate: u32, pitch: Option<Pitch>) {
+        let rate = sample_rate as f32;
+        let s = self.settings;
+        let window = (s.ms_per_div * SCOPE_DIVISIONS_X / 1000.0 * rate) as usize;
+        let period = pitch.map(|p| rate / p.freq_hz);
+        // Room to look one period (or a 30 Hz one) back for the trigger.
+        let search = period.unwrap_or(rate / 30.0).ceil() as usize + 2;
+        let n = (window + search).min(MAX_FFT);
+        let window = window.min(n);
+        let (left, right) = (&mut self.left[..n], &mut self.right[..n]);
+        history.latest(ChannelMode::Left, left);
+        history.latest(ChannelMode::Right, right);
+        let start = trigger_start(left, window, s.trigger, s.level, period);
+        self.triggered = start.is_some();
+        let start = start.unwrap_or((n - window) as f64);
+        resample_window(left, start, window as f64, &mut self.out[0]);
+        resample_window(right, start, window as f64, &mut self.out[1]);
+        let first = start as usize;
+        let last = (first + window).min(n);
+        self.stats = [
+            wave_stats(&left[first..last]),
+            wave_stats(&right[first..last]),
+        ];
+    }
+
+    fn write(&self, snap: &mut Snapshot) {
+        snap.scope = *self.out;
+        snap.scope_triggered = self.triggered;
+        snap.scope_stats = self.stats;
     }
 }

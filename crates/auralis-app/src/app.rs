@@ -10,8 +10,10 @@ use eframe::egui::{self, Align, Layout, RichText, Stroke, Ui, vec2};
 
 use crate::engine::{self, AnalysisSettings, Command, Engine, SPECTROGRAM_ROWS, Snapshot};
 use crate::render;
+use crate::screens::scope::{self as scope_screen, ScopeView};
 use crate::screens::spectrogram::{self as spectrogram_screen, SpectrogramView};
 use crate::screens::spectrum::{self as spectrum_screen, SpectrumView};
+use crate::screens::tuner::{self as tuner_screen, TunerView};
 use crate::theme::{self, ALERT, BORDER, PEAK, SIGNAL, TEXT, TEXT_MUTED, TEXT_SECONDARY, fr};
 use crate::widgets;
 
@@ -70,6 +72,8 @@ pub struct AuralisApp {
     analysis: AnalysisSettings,
     spectrum_view: SpectrumView,
     spectrogram_view: SpectrogramView,
+    scope_view: ScopeView,
+    tuner_view: TunerView,
     /// Row to frequency mapping for spectrogram axis labels.
     axis_mapper: ColumnMapper,
     column_buf: Vec<f32>,
@@ -101,6 +105,7 @@ impl AuralisApp {
         let engine = engine::spawn(streams, analysis)?;
         if let Some(rs) = cc.wgpu_render_state.as_ref() {
             render::spectrum::init(rs);
+            render::scope::init(rs);
             render::spectrogram::init(rs, SPECTROGRAM_ROWS as u32, engine::SPECTROGRAM_CAPACITY);
         }
         Ok(Self {
@@ -110,6 +115,8 @@ impl AuralisApp {
             analysis,
             spectrum_view: SpectrumView::default(),
             spectrogram_view: SpectrogramView::default(),
+            scope_view: ScopeView::default(),
+            tuner_view: TunerView::default(),
             axis_mapper: spectrogram_screen::axis_mapper(analysis.spectrogram_scale),
             column_buf: Vec::new(),
             spectrogram_generation: 0,
@@ -435,6 +442,23 @@ impl AuralisApp {
                     self.send_analysis_settings();
                 }
             }
+            Screen::Scope => {
+                ui.label(RichText::new("Oscilloscope").color(TEXT_SECONDARY));
+                if scope_screen::settings_ui(ui, &mut self.analysis.scope, &mut self.scope_view) {
+                    self.send_analysis_settings();
+                }
+            }
+            Screen::Tuner => {
+                ui.label(RichText::new("Accordeur").color(TEXT_SECONDARY));
+                if tuner_screen::settings_ui(
+                    ui,
+                    &mut self.tuner_view,
+                    &mut self.analysis.pitch,
+                    &mut self.notation,
+                ) {
+                    self.send_analysis_settings();
+                }
+            }
             _ => {}
         }
     }
@@ -505,6 +529,14 @@ impl AuralisApp {
         });
     }
 
+    fn tuner_compact(&mut self, ui: &mut Ui) {
+        theme::panel().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::panel_title(ui, "Accordeur");
+            tuner_screen::compact(ui, &self.snap, &self.tuner_view, self.notation);
+        });
+    }
+
     fn overview(&mut self, ui: &mut Ui) {
         let wide = ui.available_width() > 760.0;
         let side_width = 300.0;
@@ -521,11 +553,15 @@ impl AuralisApp {
                 ui.vertical(|ui| {
                     ui.set_width(side_width);
                     self.levels_panel(ui);
+                    ui.add_space(12.0);
+                    self.tuner_compact(ui);
                 });
             });
         } else {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 self.levels_panel(ui);
+                ui.add_space(12.0);
+                self.tuner_compact(ui);
                 ui.add_space(12.0);
                 self.spectrum_panel(ui, 360.0);
                 ui.add_space(12.0);
@@ -588,6 +624,9 @@ impl eframe::App for AuralisApp {
             self.snap = *self.engine.snapshots.read();
         }
         self.upload_columns(frame);
+        let now = ui.input(|i| i.time);
+        self.tuner_view.update(&self.snap, now);
+        self.spectrum_view.a4_hz = self.tuner_view.a4_hz;
         let status = self.audio.status();
         self.stats.update(ui, &self.snap);
 
@@ -641,6 +680,15 @@ impl eframe::App for AuralisApp {
                 match self.screen {
                     Screen::Overview => self.overview(ui),
                     Screen::Spectrum => self.spectrum_panel(ui, h),
+                    Screen::Scope => scope_screen::screen(
+                        ui,
+                        &self.snap,
+                        &self.analysis.scope,
+                        &mut self.scope_view,
+                    ),
+                    Screen::Tuner => {
+                        tuner_screen::screen(ui, &self.snap, &self.tuner_view, self.notation)
+                    }
                     Screen::Spectrogram => {
                         let seconds = self.spectrogram_view.seconds;
                         self.spectrogram_panel(ui, h, seconds, true);

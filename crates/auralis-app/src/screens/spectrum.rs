@@ -20,6 +20,8 @@ const MAJOR_FREQS: [f32; 10] = [
 /// UI-only state of the spectrum display.
 pub struct SpectrumView {
     pub note_markers: bool,
+    /// La4 reference for note names (follows the tuner setting).
+    pub a4_hz: f32,
     /// Frozen reference curve "B".
     pub reference: Option<Box<[f32; SPECTRUM_POINTS]>>,
 }
@@ -28,6 +30,7 @@ impl Default for SpectrumView {
     fn default() -> Self {
         Self {
             note_markers: true,
+            a4_hz: 440.0,
             reference: None,
         }
     }
@@ -79,7 +82,11 @@ fn hz_text(f: f32) -> String {
 }
 
 pub fn note_text(f: f32, notation: Notation) -> String {
-    let n = notes::nearest_note(f, 440.0);
+    note_text_at(f, notation, 440.0)
+}
+
+fn note_text_at(f: f32, notation: Notation, a4_hz: f32) -> String {
+    let n = notes::nearest_note(f, a4_hz);
     let cents = n.cents.round() as i32;
     let sign = if cents > 0 {
         "+"
@@ -165,7 +172,7 @@ pub fn plot(
     if view.note_markers {
         let y = plot.bottom() + 20.0;
         for octave in 1..=8 {
-            let f = notes::midi_to_hz((12 * (octave + 1)) as f32, 440.0);
+            let f = notes::midi_to_hz((12 * (octave + 1)) as f32, view.a4_hz);
             let x = freq_to_x(plot, f);
             painter.vline(
                 x,
@@ -190,7 +197,7 @@ pub fn plot(
         let x = freq_to_x(plot, f0);
         let y = db_to_y(plot, curve_at(&snap.spectrum, f0));
         painter.circle_filled(pos2(x, y), 3.0, SIGNAL);
-        let n = notes::nearest_note(f0, 440.0);
+        let n = notes::nearest_note(f0, view.a4_hz);
         let text = format!("{} · {}", notes::note_name(n.midi, notation), hz_text(f0));
         tag(
             &painter,
@@ -213,7 +220,7 @@ pub fn plot(
             "{}   {} dB   {}",
             hz_text(f),
             fr(f64::from(level), 1),
-            note_text(f, notation)
+            note_text_at(f, notation, view.a4_hz)
         );
         tag(&painter, pos2(pos.x, pos.y - 16.0), &text, TEXT, plot);
     }
