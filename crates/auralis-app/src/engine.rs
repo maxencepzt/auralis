@@ -1,6 +1,8 @@
-//! Analysis thread: drains the capture ring buffer hop by hop, runs every analysis and
-//! publishes a snapshot (triple buffer) plus spectrogram columns (ring buffer) for the UI.
+//! Analysis thread: drains everything the capture ring buffer holds as soon as it arrives,
+//! runs every analysis and publishes a snapshot (triple buffer) plus spectrogram columns
+//! (ring buffer) for the UI.
 
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,8 +18,12 @@ use auralis_dsp::spectrum::{
 use auralis_dsp::window::WindowKind;
 use triple_buffer::{Output, TripleBuffer};
 
-/// Analysis step in frames (5.3 ms at 48 kHz).
+/// Largest block processed at once, and the spectrogram column step unit (5.3 ms at 48 kHz).
 pub const HOP: usize = 256;
+/// The spectrum is recomputed as soon as this many new frames have arrived.
+const SPECTRUM_MIN_FRAMES: u32 = 128;
+/// Spectrum averaging rises this fast whatever the averaging setting (fast attack).
+const AVERAGING_ATTACK_S: f32 = 0.01;
 const RMS_TIME_CONSTANT_S: f32 = 0.3;
 const MAX_FFT: usize = 16_384;
 
@@ -32,7 +38,7 @@ pub const SPECTROGRAM_CAPACITY: u32 = 6000;
 const COLUMN_RATE_TARGET: f32 = 90.0;
 /// Slow fall so start-up transients and old notes don't stay on screen forever.
 const PEAK_RELEASE_DB_PER_S: f32 = 6.0;
-const PITCH_EVERY_HOPS: u32 = 4;
+const PITCH_EVERY_FRAMES: u32 = 1024;
 const PITCH_MIN_HZ: f32 = 30.0;
 const PITCH_MAX_HZ: f32 = 4000.0;
 const PITCH_MIN_CLARITY: f32 = 0.8;
@@ -65,12 +71,12 @@ pub struct AnalysisSettings {
 impl Default for AnalysisSettings {
     fn default() -> Self {
         Self {
-            fft_size: 8192,
+            fft_size: 4096,
             window: WindowKind::Hann,
             smoothing: Some(12.0),
             slope_db_per_oct: 4.5,
             channel: ChannelMode::Sum,
-            averaging_ms: 200.0,
+            averaging_ms: 100.0,
             peak_hold: true,
             spectrogram_scale: FreqScale::Log,
         }
@@ -91,6 +97,8 @@ pub struct Snapshot {
     pub rms: [f32; 2],
     /// Estimated capture time of the newest analysed sample.
     pub captured_at: Option<Instant>,
+    /// Capture to callback delay reported by the driver.
+    pub driver_latency_ms: f32,
     pub sample_rate: u32,
     /// Spectrum in dB at [`SPECTRUM_POINTS`] log-spaced frequencies.
     pub spectrum: [f32; SPECTRUM_POINTS],
@@ -107,6 +115,7 @@ impl Default for Snapshot {
             peak: [0.0; 2],
             rms: [0.0; 2],
             captured_at: None,
+            driver_latency_ms: 0.0,
             sample_rate: 48_000,
             spectrum: [FLOOR_DB; SPECTRUM_POINTS],
             spectrum_peak: [FLOOR_DB; SPECTRUM_POINTS],
@@ -133,9 +142,8 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
         .spawn(move || {
             let mut settings = settings;
             let mut current: Option<NewStream> = None;
-            let mut interleaved = [0f32; HOP * 2];
             let mut channel = [[0f32; HOP]; 2];
-            let mut ms = [MeanSquare::new(RMS_TIME_CONSTANT_S, 48_000.0, HOP); 2];
+            let mut ms = [MeanSquare::new(RMS_TIME_CONSTANT_S, 48_000.0); 2];
             let mut peak_acc = [0f32; 2];
             let mut history = History::default();
             let mut spectrum = Spectrum::new(settings, 48_000);
@@ -160,7 +168,7 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
                 match streams.try_recv() {
                     Ok(s) => {
                         let rate = s.info.sample_rate;
-                        ms = [MeanSquare::new(RMS_TIME_CONSTANT_S, rate as f32, HOP); 2];
+                        ms = [MeanSquare::new(RMS_TIME_CONSTANT_S, rate as f32); 2];
                         history = History::default();
                         spectrum = Spectrum::new(settings, rate);
                         generation += 1;
@@ -173,7 +181,9 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
                     thread::sleep(Duration::from_millis(5));
                     continue;
                 };
-                if s.consumer.slots() < HOP * 2 {
+                // Whole stereo frames only (the producer always writes L/R pairs).
+                let available = s.consumer.slots() & !1;
+                if available == 0 {
                     if s.consumer.is_abandoned() {
                         // Source closed (unplugged): let the meters fall to silence.
                         current = None;
@@ -188,25 +198,41 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
                 if input.consumed() {
                     peak_acc = [0.0; 2];
                 }
-                let snap = input.input_buffer_mut();
-                while s.consumer.pop_entire_slice(&mut interleaved).is_ok() {
-                    for (i, frame) in interleaved.as_chunks::<2>().0.iter().enumerate() {
-                        channel[0][i] = frame[0];
-                        channel[1][i] = frame[1];
+                let Ok(chunk) = s.consumer.read_chunk(available) else {
+                    continue;
+                };
+                let (first, second) = chunk.as_slices();
+                for part in [first, second] {
+                    // Capacity and writes are even, so each part holds whole frames.
+                    for block in part.chunks(HOP * 2) {
+                        let n = block.len() / 2;
+                        for (i, frame) in block.as_chunks::<2>().0.iter().enumerate() {
+                            channel[0][i] = frame[0];
+                            channel[1][i] = frame[1];
+                        }
+                        for c in 0..2 {
+                            ms[c].push_block(&channel[c][..n]);
+                            peak_acc[c] = peak_acc[c].max(peak(&channel[c][..n]));
+                        }
+                        history.push(&channel, n);
+                        spectrum.advance(n as u32);
                     }
-                    for c in 0..2 {
-                        ms[c].push_block(&channel[c]);
-                        peak_acc[c] = peak_acc[c].max(peak(&channel[c]));
-                    }
-                    history.push(&channel);
-                    spectrum.process(&history, snap, &mut column_tx);
                 }
+                chunk.commit_all();
 
-                let backlog = s.consumer.slots() / 2 + s.info.buffer_frames.unwrap_or(0) as usize;
-                let age = Duration::from_secs_f64(backlog as f64 / f64::from(s.info.sample_rate));
+                spectrum.process(&history, &mut column_tx);
+                // The triple buffer rotates three snapshots: every field is rewritten on each
+                // publish, otherwise a stale value from two publishes ago would reappear.
+                let snap = input.input_buffer_mut();
+                spectrum.write(snap);
+                let rate = f64::from(s.info.sample_rate);
+                let driver_s = f64::from(s.input_latency_us.load(Ordering::Relaxed)) / 1e6;
+                let backlog_s = (s.consumer.slots() / 2) as f64 / rate;
                 snap.peak = peak_acc;
                 snap.rms = [ms[0].rms(), ms[1].rms()];
-                snap.captured_at = Instant::now().checked_sub(age);
+                snap.captured_at =
+                    Instant::now().checked_sub(Duration::from_secs_f64(backlog_s + driver_s));
+                snap.driver_latency_ms = (driver_s * 1000.0) as f32;
                 snap.sample_rate = s.info.sample_rate;
                 snap.spectrogram_generation = generation;
                 snap.columns_per_s = spectrum.columns_per_s();
@@ -236,11 +262,14 @@ impl Default for History {
 }
 
 impl History {
-    fn push(&mut self, block: &[[f32; HOP]; 2]) {
+    /// Appends the first `n` frames of `block`.
+    fn push(&mut self, block: &[[f32; HOP]; 2], n: usize) {
+        let first = n.min(MAX_FFT - self.pos);
         for (history, samples) in self.channels.iter_mut().zip(block) {
-            history[self.pos..self.pos + HOP].copy_from_slice(samples);
+            history[self.pos..self.pos + first].copy_from_slice(&samples[..first]);
+            history[..n - first].copy_from_slice(&samples[first..n]);
         }
-        self.pos = (self.pos + HOP) % MAX_FFT;
+        self.pos = (self.pos + n) % MAX_FFT;
     }
 
     /// Newest `out.len()` samples of `mode` (Left/Right/Mid/Side; Sum falls back to Mid).
@@ -277,9 +306,16 @@ struct Spectrum {
     mapper: ColumnMapper,
     column: Vec<f32>,
     hops_per_column: u32,
-    hop_count: u32,
+    /// New frames since the last spectrum, column and pitch update.
+    since_spectrum: u32,
+    since_column: u32,
+    since_pitch: u32,
     yin: Yin,
     pitch_frame: Vec<f32>,
+    /// Latest results, copied into every published snapshot.
+    live: Box<[f32; SPECTRUM_POINTS]>,
+    live_peak: Box<[f32; SPECTRUM_POINTS]>,
+    fundamental_hz: Option<f32>,
 }
 
 impl Spectrum {
@@ -288,7 +324,6 @@ impl Spectrum {
         let n = settings.fft_size;
         let bins = n / 2 + 1;
         let bin_hz = rate / n as f32;
-        let hop_s = HOP as f32 / rate;
         let f_max = F_MAX.min(rate / 2.0);
         let scale = settings.spectrogram_scale;
         let f_min_rows = if scale == FreqScale::Linear {
@@ -305,7 +340,7 @@ impl Spectrum {
             power: vec![0.0; bins],
             power_r: vec![0.0; bins],
             raw_db: vec![0.0; bins],
-            averager: Averager::new(bins, settings.averaging_ms / 1000.0, hop_s),
+            averager: Averager::new(bins, AVERAGING_ATTACK_S, settings.averaging_ms / 1000.0),
             smoother: settings
                 .smoothing
                 .map(|f| OctaveSmoother::new(bins, bin_hz, f)),
@@ -316,9 +351,14 @@ impl Spectrum {
             mapper: ColumnMapper::new(scale, SPECTROGRAM_ROWS, f_min_rows, f_max, bin_hz, bins),
             column: vec![0.0; SPECTROGRAM_ROWS],
             hops_per_column: (rate / HOP as f32 / COLUMN_RATE_TARGET).round().max(1.0) as u32,
-            hop_count: 0,
+            since_spectrum: 0,
+            since_column: 0,
+            since_pitch: 0,
             yin: Yin::new(rate, pitch_window, PITCH_MIN_HZ, PITCH_MAX_HZ),
             pitch_frame: vec![0.0; pitch_window],
+            live: Box::new([FLOOR_DB; SPECTRUM_POINTS]),
+            live_peak: Box::new([FLOOR_DB; SPECTRUM_POINTS]),
+            fundamental_hz: None,
         }
     }
 
@@ -326,15 +366,28 @@ impl Spectrum {
         self.sample_rate as f32 / (HOP as u32 * self.hops_per_column) as f32
     }
 
-    fn process(
-        &mut self,
-        history: &History,
-        snap: &mut Snapshot,
-        columns: &mut rtrb::Producer<f32>,
-    ) {
+    fn advance(&mut self, frames: u32) {
+        self.since_spectrum += frames;
+        self.since_column += frames;
+        self.since_pitch += frames;
+    }
+
+    /// Recomputes whatever is due on the newest samples.
+    fn write(&self, snap: &mut Snapshot) {
+        snap.spectrum = *self.live;
+        snap.spectrum_peak = *self.live_peak;
+        snap.fundamental_hz = self.fundamental_hz;
+    }
+
+    fn process(&mut self, history: &History, columns: &mut rtrb::Producer<f32>) {
+        if self.since_spectrum < SPECTRUM_MIN_FRAMES {
+            return;
+        }
         let s = self.settings;
-        let bin_hz = self.sample_rate as f32 / s.fft_size as f32;
-        self.hop_count = self.hop_count.wrapping_add(1);
+        let rate = self.sample_rate as f32;
+        let bin_hz = rate / s.fft_size as f32;
+        let dt = self.since_spectrum as f32 / rate;
+        self.since_spectrum = 0;
 
         if s.channel == ChannelMode::Sum {
             history.latest(ChannelMode::Left, &mut self.frame);
@@ -349,16 +402,20 @@ impl Spectrum {
             self.analyzer.process(&self.frame, &mut self.power);
         }
 
-        // Spectrogram shows the raw (unaveraged, untilted) spectrum.
-        if self.hop_count.is_multiple_of(self.hops_per_column) {
+        // Spectrogram shows the raw (unaveraged, untilted) spectrum, at a fixed column rate.
+        let column_frames = HOP as u32 * self.hops_per_column;
+        if self.since_column >= column_frames {
             power_to_db(&self.power, &mut self.raw_db);
             self.mapper.map(&self.raw_db, &mut self.column);
-            if let Ok(chunk) = columns.write_chunk_uninit(SPECTROGRAM_ROWS) {
-                chunk.fill_from_iter(self.column.iter().copied());
+            while self.since_column >= column_frames {
+                self.since_column -= column_frames;
+                if let Ok(chunk) = columns.write_chunk_uninit(SPECTROGRAM_ROWS) {
+                    chunk.fill_from_iter(self.column.iter().copied());
+                }
             }
         }
 
-        self.averager.push(&self.power);
+        self.averager.push(&self.power, dt);
         let averaged = self.averager.values();
         match &mut self.smoother {
             Some(sm) => sm.apply(averaged, &mut self.smoothed),
@@ -366,17 +423,17 @@ impl Spectrum {
         }
         power_to_db(&self.smoothed, &mut self.db);
         apply_slope_db(&mut self.db, bin_hz, s.slope_db_per_oct);
-        self.resampler.resample(&self.db, &mut snap.spectrum);
+        self.resampler.resample(&self.db, &mut self.live[..]);
         if s.peak_hold {
-            let dt = HOP as f32 / self.sample_rate as f32;
             self.peak.push(&self.db, dt, PEAK_RELEASE_DB_PER_S);
             self.resampler
-                .resample(self.peak.values(), &mut snap.spectrum_peak);
+                .resample(self.peak.values(), &mut self.live_peak[..]);
         }
 
-        if self.hop_count.is_multiple_of(PITCH_EVERY_HOPS) {
+        if self.since_pitch >= PITCH_EVERY_FRAMES {
+            self.since_pitch = 0;
             history.latest(ChannelMode::Mid, &mut self.pitch_frame);
-            snap.fundamental_hz = self
+            self.fundamental_hz = self
                 .yin
                 .detect(&self.pitch_frame)
                 .filter(|p| p.clarity >= PITCH_MIN_CLARITY)

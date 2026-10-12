@@ -20,3 +20,7 @@ bytemuck.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 sysinfo.workspace = true
+
+[features]
+# ASIO drivers on Windows, alongside WASAPI (needs libclang to build).
+asio = ["auralis-audio/asio"]

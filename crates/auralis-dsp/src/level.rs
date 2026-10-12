@@ -28,21 +28,24 @@ fn mean_square(samples: &[f32]) -> f32 {
     (sum / samples.len() as f64) as f32
 }
 
-/// Exponentially smoothed mean square, updated once per block (meter RMS integration).
+/// Exponentially smoothed mean square (meter RMS integration). Blocks may have any length.
 #[derive(Clone, Copy, Debug)]
 pub struct MeanSquare {
-    alpha: f32,
+    time_constant_samples: f32,
     value: f32,
 }
 
 impl MeanSquare {
-    pub fn new(time_constant_s: f32, sample_rate: f32, block_len: usize) -> Self {
-        let alpha = 1.0 - (-(block_len as f32) / (time_constant_s * sample_rate)).exp();
-        Self { alpha, value: 0.0 }
+    pub fn new(time_constant_s: f32, sample_rate: f32) -> Self {
+        Self {
+            time_constant_samples: time_constant_s * sample_rate,
+            value: 0.0,
+        }
     }
 
     pub fn push_block(&mut self, block: &[f32]) {
-        self.value += self.alpha * (mean_square(block) - self.value);
+        let alpha = 1.0 - (-(block.len() as f32) / self.time_constant_samples).exp();
+        self.value += alpha * (mean_square(block) - self.value);
     }
 
     pub fn rms(&self) -> f32 {

@@ -22,11 +22,34 @@ fn sine_at_minus_20_dbfs_peak_has_rms_at_minus_23_01() {
 #[test]
 fn smoothed_mean_square_converges_to_block_rms() {
     let s = sine(1000.0, 0.5, 48_000.0, 2.0);
-    let mut ms = MeanSquare::new(0.3, 48_000.0, 256);
+    let mut ms = MeanSquare::new(0.3, 48_000.0);
     for block in s.as_chunks::<256>().0 {
         ms.push_block(block);
     }
     assert!((to_db(ms.rms()) - to_db(rms(&s))).abs() < 0.05);
+}
+
+#[test]
+fn mean_square_is_independent_of_block_sizes() {
+    let s = sine(1000.0, 0.5, 48_000.0, 0.5);
+    let (mut even, mut ragged) = (
+        MeanSquare::new(0.3, 48_000.0),
+        MeanSquare::new(0.3, 48_000.0),
+    );
+    for block in s.chunks(240) {
+        even.push_block(block);
+    }
+    // Uneven sizes, like a 480-frame callback drained without waiting for whole hops.
+    let mut rest = &s[..];
+    for n in [100, 380, 17, 463, 240].iter().cycle() {
+        let (head, tail) = rest.split_at((*n).min(rest.len()));
+        ragged.push_block(head);
+        rest = tail;
+        if rest.is_empty() {
+            break;
+        }
+    }
+    assert!((to_db(even.rms()) - to_db(ragged.rms())).abs() < 0.05);
 }
 
 #[test]

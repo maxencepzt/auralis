@@ -187,28 +187,61 @@ fn slope_is_zero_at_1khz_and_leaves_dc() {
 
 #[test]
 fn averager_converges_and_zero_time_constant_passes_through() {
-    let mut avg = Averager::new(2, 0.1, 0.01);
-    avg.push(&[1.0, 4.0]);
+    let mut avg = Averager::new(2, 0.1, 0.1);
+    avg.push(&[1.0, 4.0], 0.01);
     // First push initializes directly.
     assert_eq!(avg.values(), &[1.0, 4.0]);
     for _ in 0..100 {
-        avg.push(&[3.0, 0.0]);
+        avg.push(&[3.0, 0.0], 0.01);
     }
     // After 10 time constants the residue is e^-10 of the step.
     assert!((avg.values()[0] - 3.0).abs() < 1e-3);
     assert!(avg.values()[1] < 1e-3);
-    avg.push(&[5.0, 0.0]);
+    avg.push(&[5.0, 0.0], 0.01);
     let alpha = 1.0 - (-0.1f32).exp();
     assert!((avg.values()[0] - (3.0 + alpha * 2.0)).abs() < 1e-3);
 
     avg.reset();
-    avg.push(&[7.0, 7.0]);
+    avg.push(&[7.0, 7.0], 0.01);
     assert_eq!(avg.values(), &[7.0, 7.0]);
 
-    let mut pass = Averager::new(1, 0.0, 0.01);
-    pass.push(&[1.0]);
-    pass.push(&[9.0]);
+    let mut pass = Averager::new(1, 0.0, 0.0);
+    pass.push(&[1.0], 0.01);
+    pass.push(&[9.0], 0.01);
     assert_eq!(pass.values(), &[9.0]);
+}
+
+#[test]
+fn averager_rises_fast_and_falls_slowly() {
+    let mut avg = Averager::new(1, 0.01, 1.0);
+    avg.push(&[1.0], 0.005);
+    // Rise: 100 ms is 10 attack time constants.
+    for _ in 0..20 {
+        avg.push(&[100.0], 0.005);
+    }
+    assert!((avg.values()[0] - 100.0).abs() < 0.1);
+    // Fall: 100 ms is a tenth of the release time constant.
+    for _ in 0..20 {
+        avg.push(&[0.0], 0.005);
+    }
+    let expected = 100.0 * (-0.1f32).exp();
+    assert!(
+        (avg.values()[0] - expected).abs() < 0.5,
+        "{}",
+        avg.values()[0]
+    );
+}
+
+#[test]
+fn averager_uses_the_real_interval() {
+    // One push of 20 ms equals two pushes of 10 ms.
+    let (mut a, mut b) = (Averager::new(1, 0.05, 0.05), Averager::new(1, 0.05, 0.05));
+    a.push(&[0.0], 0.01);
+    b.push(&[0.0], 0.01);
+    a.push(&[1.0], 0.02);
+    b.push(&[1.0], 0.01);
+    b.push(&[1.0], 0.01);
+    assert!((a.values()[0] - b.values()[0]).abs() < 1e-6);
 }
 
 #[test]

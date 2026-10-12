@@ -133,7 +133,11 @@ impl Supervisor {
         let mut needs_open = true;
         loop {
             if needs_open {
-                active = None; // release the old device before reopening
+                // Release the old device before reopening; ASIO teardown must not race enumeration.
+                let old = active.take();
+                let guard = device::host_lock();
+                drop(old);
+                drop(guard);
                 match self.open(&wanted) {
                     Ok((a, stream)) => {
                         tracing::info!(device = %stream.info.device_name, rate = stream.info.sample_rate, "stream opened");

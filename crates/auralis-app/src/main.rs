@@ -23,6 +23,11 @@ fn main() -> eframe::Result {
             .with_inner_size([1360.0, 840.0])
             .with_min_inner_size([960.0, 600.0]),
         renderer: eframe::Renderer::Wgpu,
+        // One queued frame instead of two: a frame less between sound and screen.
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            surface: eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY,
+            ..Default::default()
+        },
         ..Default::default()
     };
     eframe::run_native(

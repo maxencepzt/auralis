@@ -81,6 +81,8 @@ pub struct AuralisApp {
     selection: Selection,
     devices: Vec<InputDevice>,
     devices_listed: bool,
+    /// Fixed buffer sizes the selected device accepts (ASIO), if any.
+    buffer_range: Option<(u32, u32)>,
     peak_display: [Ballistics; 2],
     rms_display: [Ballistics; 2],
     stats: Stats,
@@ -92,6 +94,7 @@ impl AuralisApp {
         let selection = Selection {
             source: Source::Generator,
             pair: (0, 1),
+            buffer_frames: None,
         };
         let (audio, streams) = AudioInput::start(selection.clone())?;
         let analysis = AnalysisSettings::default();
@@ -117,6 +120,7 @@ impl AuralisApp {
             selection,
             devices: auralis_audio::list_input_devices(),
             devices_listed: true,
+            buffer_range: None,
             peak_display: [Ballistics::new(METER_FALL), Ballistics::new(METER_FALL)],
             rms_display: [Ballistics::new(METER_FALL), Ballistics::new(METER_FALL)],
             stats: Stats::new(),
@@ -136,6 +140,7 @@ impl AuralisApp {
             ui.add_space(16.0);
             self.input_selector(ui);
             self.pair_selector(ui, status);
+            self.buffer_selector(ui, status);
             if let Status::Running(info) = status {
                 chip(
                     ui,
@@ -192,7 +197,12 @@ impl AuralisApp {
                 if self.devices.is_empty() {
                     ui.label(RichText::new("Aucune entrée audio détectée").color(TEXT_MUTED));
                 }
+                let mut last_host = "";
                 for d in &self.devices {
+                    if d.host != last_host {
+                        last_host = d.host;
+                        ui.label(RichText::new(d.host).size(11.0).color(TEXT_MUTED));
+                    }
                     let selected =
                         matches!(&self.selection.source, Source::Device { id, .. } if *id == d.id);
                     let text = format!("{}  ({} can.)", d.name, d.channels);
@@ -214,7 +224,42 @@ impl AuralisApp {
             } else {
                 (0, 1.min(channels.saturating_sub(1)))
             };
-            self.select(Selection { source, pair });
+            self.buffer_range = match &source {
+                Source::Device { id, .. } => auralis_audio::buffer_size_range(id),
+                Source::Generator => None,
+            };
+            let buffer_frames = self.selection.buffer_frames;
+            self.select(Selection {
+                source,
+                pair,
+                buffer_frames,
+            });
+        }
+    }
+
+    fn buffer_selector(&mut self, ui: &mut Ui, status: &Status) {
+        let Some((min, max)) = self.buffer_range else {
+            return;
+        };
+        let options: Vec<(u32, String)> = [64, 128, 256, 512]
+            .into_iter()
+            .filter(|n| (min..=max).contains(n))
+            .map(|n| (n, n.to_string()))
+            .collect();
+        if options.len() < 2 {
+            return;
+        }
+        let actual = match status {
+            Status::Running(info) => info.buffer_frames,
+            _ => None,
+        };
+        let mut frames = self.selection.buffer_frames.or(actual).unwrap_or(0);
+        let labels: Vec<(u32, &str)> = options.iter().map(|(n, l)| (*n, l.as_str())).collect();
+        if widgets::segmented(ui, &mut frames, &labels) {
+            self.select(Selection {
+                buffer_frames: Some(frames),
+                ..self.selection.clone()
+            });
         }
     }
 
@@ -253,8 +298,10 @@ impl AuralisApp {
                 });
         });
         if let Some(pair) = picked {
-            let source = self.selection.source.clone();
-            self.select(Selection { source, pair });
+            self.select(Selection {
+                pair,
+                ..self.selection.clone()
+            });
         }
     }
 
@@ -291,11 +338,23 @@ impl AuralisApp {
 
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(8.0);
-            let latency = self
-                .stats
-                .latency_ms
-                .map_or("—".to_owned(), |ms| format!("{} ms", fr(ms, 0)));
-            stat_row(ui, "Latence", &latency);
+            let latency = self.stats.latency.map_or("—".to_owned(), |l| {
+                format!("{} ms", fr(l.driver + l.analysis + l.display, 0))
+            });
+            let row = stat_row(ui, "Latence", &latency);
+            if let Some(l) = self.stats.latency {
+                // WASAPI and some ASIO drivers report no capture delay (0): say so.
+                let driver = if l.driver > 0.05 {
+                    format!("{} ms", fr(l.driver, 1))
+                } else {
+                    "non communiquée".to_owned()
+                };
+                row.on_hover_text(format!(
+                    "Pilote : {driver}\nAttente et analyse : {} ms\nAffichage : {} ms",
+                    fr(l.analysis, 1),
+                    fr(l.display, 1)
+                ));
+            }
             stat_row(ui, "Images/s", &fr(self.stats.fps, 0));
             stat_row(ui, "CPU", &format!("{} %", fr(self.stats.cpu, 1)));
             ui.separator();
@@ -686,7 +745,7 @@ fn live_indicator(ui: &mut Ui, status: &Status, frozen: bool) {
         .circle_filled(rect.center(), 3.5, color.gamma_multiply(pulse));
 }
 
-fn stat_row(ui: &mut Ui, label: &str, value: &str) {
+fn stat_row(ui: &mut Ui, label: &str, value: &str) -> egui::Response {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(11.0).color(TEXT_MUTED));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -696,7 +755,8 @@ fn stat_row(ui: &mut Ui, label: &str, value: &str) {
                     .color(TEXT_SECONDARY),
             );
         });
-    });
+    })
+    .response
 }
 
 fn readout(ui: &mut Ui, label: &str, db: f32) {
@@ -754,7 +814,16 @@ struct Stats {
     last_cpu: Instant,
     cpu: f64,
     fps: f64,
-    latency_ms: Option<f64>,
+    latency: Option<Latency>,
+}
+
+/// Sound-to-screen latency per stage, in ms.
+#[derive(Clone, Copy)]
+struct Latency {
+    driver: f64,
+    analysis: f64,
+    /// One queued frame (`SurfaceConfig::LOW_LATENCY`).
+    display: f64,
 }
 
 impl Stats {
@@ -766,7 +835,7 @@ impl Stats {
             last_cpu: Instant::now(),
             cpu: 0.0,
             fps: 0.0,
-            latency_ms: None,
+            latency: None,
         }
     }
 
@@ -775,9 +844,19 @@ impl Stats {
         if dt > 0.0 {
             self.fps += (1.0 / dt - self.fps) * 0.05;
         }
-        self.latency_ms = snap.captured_at.map(|t| {
-            let ms = t.elapsed().as_secs_f64() * 1000.0;
-            self.latency_ms.map_or(ms, |prev| prev + (ms - prev) * 0.05)
+        self.latency = snap.captured_at.map(|t| {
+            let driver = f64::from(snap.driver_latency_ms);
+            let now = Latency {
+                driver,
+                analysis: t.elapsed().as_secs_f64() * 1000.0 - driver,
+                display: dt * 1000.0,
+            };
+            let smooth = |prev: f64, x: f64| prev + (x - prev) * 0.05;
+            self.latency.map_or(now, |p| Latency {
+                driver: smooth(p.driver, now.driver),
+                analysis: smooth(p.analysis, now.analysis),
+                display: smooth(p.display, now.display),
+            })
         });
         if self.last_cpu.elapsed() >= Duration::from_secs(1)
             && let Some(pid) = self.pid

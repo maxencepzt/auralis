@@ -68,36 +68,43 @@ impl SpectrumAnalyzer {
     }
 }
 
-/// Exponential averaging in the power domain.
+/// Exponential averaging in the power domain, asymmetric so peaks show up at once.
 pub struct Averager {
-    alpha: f32,
+    attack_s: f32,
+    release_s: f32,
     values: Vec<f32>,
     primed: bool,
 }
 
 impl Averager {
-    /// `time_constant_s == 0` means no averaging. `update_interval_s` is the time between pushes.
-    pub fn new(bins: usize, time_constant_s: f32, update_interval_s: f32) -> Self {
-        let alpha = if time_constant_s > 0.0 {
-            1.0 - (-update_interval_s / time_constant_s).exp()
-        } else {
-            1.0
-        };
+    /// Rises with time constant `attack_s` and falls with `release_s`; 0 means instant.
+    pub fn new(bins: usize, attack_s: f32, release_s: f32) -> Self {
         Self {
-            alpha,
+            attack_s,
+            release_s,
             values: vec![0.0; bins],
             primed: false,
         }
     }
 
-    pub fn push(&mut self, power: &[f32]) {
+    /// `dt_s` is the real time elapsed since the previous push.
+    pub fn push(&mut self, power: &[f32], dt_s: f32) {
         if !self.primed {
             self.values.copy_from_slice(power);
             self.primed = true;
             return;
         }
+        let alpha = |tc: f32| {
+            if tc > 0.0 {
+                1.0 - (-dt_s / tc).exp()
+            } else {
+                1.0
+            }
+        };
+        let (up, down) = (alpha(self.attack_s), alpha(self.release_s));
         for (v, p) in self.values.iter_mut().zip(power) {
-            *v += self.alpha * (p - *v);
+            let a = if *p > *v { up } else { down };
+            *v += a * (p - *v);
         }
     }
 
