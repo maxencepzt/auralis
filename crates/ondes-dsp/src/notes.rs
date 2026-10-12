@@ -19,30 +19,43 @@ pub struct NoteInfo {
     pub target_hz: f32,
 }
 
+const FRENCH: [&str; 12] = [
+    "Do", "Do#", "Ré", "Ré#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si",
+];
+const ENGLISH: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+
 pub fn nearest_note(freq_hz: f32, a4_hz: f32) -> NoteInfo {
-    let _ = (freq_hz, a4_hz);
-    unimplemented!("contract stub")
+    let exact = 69.0 + 12.0 * (freq_hz / a4_hz).log2();
+    let nearest = exact.round();
+    NoteInfo {
+        // `as` saturates, so 0 Hz (−inf) yields i32::MIN instead of panicking.
+        midi: nearest as i32,
+        cents: 100.0 * (exact - nearest),
+        target_hz: midi_to_hz(nearest, a4_hz),
+    }
 }
 
 pub fn midi_to_hz(midi: f32, a4_hz: f32) -> f32 {
-    let _ = (midi, a4_hz);
-    unimplemented!("contract stub")
+    a4_hz * ((midi - 69.0) / 12.0).exp2()
 }
 
 /// Pitch class without octave: "Do", "Do#", "Ré"… or "C", "C#", "D"…
 pub fn pitch_class(midi: i32, notation: Notation) -> &'static str {
-    let _ = (midi, notation);
-    unimplemented!("contract stub")
+    let names = match notation {
+        Notation::French => &FRENCH,
+        Notation::English => &ENGLISH,
+    };
+    names[midi.rem_euclid(12) as usize]
 }
 
 /// Octave number in scientific notation (MIDI 60 → 4).
 pub fn octave(midi: i32) -> i32 {
-    let _ = midi;
-    unimplemented!("contract stub")
+    midi.div_euclid(12) - 1
 }
 
 /// Pitch class followed by octave: "La2", "Do#4", "A2".
 pub fn note_name(midi: i32, notation: Notation) -> String {
-    let _ = (midi, notation);
-    unimplemented!("contract stub")
+    format!("{}{}", pitch_class(midi, notation), octave(midi))
 }
