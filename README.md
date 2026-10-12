@@ -17,15 +17,11 @@ Fonctions en plus du cahier des charges :
 
 Choisis l'entrée dans la barre du haut : « Générateur de test » pour essayer sans matériel, ou ta carte son / table de mixage, puis la paire de canaux. Les réglages de chaque écran sont dans le panneau « Réglages » à droite. Tout est mémorisé entre deux lancements (dossier de configuration de l'OS, `settings.toml`).
 
-## ASIO (Windows, optionnel)
+## ASIO (Windows)
 
-La version standard utilise WASAPI. Pour ajouter les pilotes ASIO (latence plus faible avec une interface compatible) :
+L'exécutable Windows publié gère WASAPI et ASIO. ASIO est désactivé par défaut : coche « Pilotes ASIO » dans le panneau Réglages pour que les entrées ASIO (latence plus faible avec une table ou une carte son compatible) apparaissent dans le sélecteur d'entrée. Tant que la case est décochée, aucun pilote ASIO n'est chargé.
 
-```
-cargo run --release -p auralis-app --features asio
-```
-
-Il faut `libclang` pour compiler : soit LLVM installé, soit le paquet pip `libclang` avec la variable `LIBCLANG_PATH` qui pointe vers son dossier `clang/native`. Le SDK ASIO de Steinberg est téléchargé automatiquement pendant la compilation. Les entrées WASAPI restent disponibles dans la même version.
+Pour compiler soi-même avec ASIO : `cargo run --release -p auralis-app --features asio`. Il faut `libclang` (LLVM installé, ou le paquet pip `libclang` avec `LIBCLANG_PATH` vers son dossier `clang/native`) ; le SDK ASIO de Steinberg est téléchargé automatiquement pendant la compilation.
 
 ## Organisation
 
@@ -43,6 +39,6 @@ cargo test --workspace
 
 ## Paquets
 
-Le workflow GitHub `Release` (sur un tag `v*` ou à la main) produit `auralis.exe` et `auralis-asio.exe` pour Windows, `Auralis.app` pour macOS et une AppImage pour Linux.
+Le workflow GitHub `Release` (à la main, ou sur un tag `v*` qui publie aussi la release GitHub) produit `auralis.exe` pour Windows (ASIO activable dans les réglages), `Auralis.app` pour macOS et une AppImage pour Linux.
 
 Cahier des charges d'origine : `docs/cahier-des-charges.md`.

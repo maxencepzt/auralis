@@ -22,6 +22,8 @@ pub struct Settings {
     pub window_size: Option<[f32; 2]>,
     pub screen: Screen,
     pub show_settings: bool,
+    /// ASIO drivers listed and usable (Windows ASIO builds only).
+    pub asio: bool,
     pub input: Input,
     pub generator: Generator,
     pub analysis: AnalysisSettings,
@@ -41,6 +43,7 @@ impl Default for Settings {
             window_size: None,
             screen: Screen::Overview,
             show_settings: true,
+            asio: false,
             input: Input::default(),
             generator: Generator::default(),
             analysis: AnalysisSettings::default(),

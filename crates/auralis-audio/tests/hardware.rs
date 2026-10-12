@@ -89,6 +89,10 @@ fn comparison_pair_is_frame_aligned() {
 #[test]
 #[ignore = "requires an ASIO driver"]
 fn lists_asio_devices() {
+    // Opt-in: nothing from ASIO (no driver loaded) until the user enables it.
+    auralis_audio::set_asio_enabled(false);
+    assert!(list_input_devices().iter().all(|d| d.host != "ASIO"));
+    auralis_audio::set_asio_enabled(true);
     let asio: Vec<_> = list_input_devices()
         .into_iter()
         .filter(|d| d.host == "ASIO")

@@ -94,6 +94,7 @@ pub struct AuralisApp {
 impl AuralisApp {
     pub fn new(cc: &eframe::CreationContext<'_>, saved: Settings) -> std::io::Result<Self> {
         theme::install(&cc.egui_ctx);
+        auralis_audio::set_asio_enabled(saved.asio);
         // The last device is reopened even if absent: the supervisor waits for it.
         let selection = Selection {
             source: match &saved.input.device_id {
@@ -195,6 +196,7 @@ impl AuralisApp {
             window_size,
             screen: self.screen,
             show_settings: self.show_settings,
+            asio: auralis_audio::asio_enabled(),
             input: settings::Input {
                 device_id: match &self.selection.source {
                     Source::Device { id, .. } => Some(id.clone()),
@@ -519,6 +521,11 @@ impl AuralisApp {
     fn settings_panel(&mut self, ui: &mut Ui) {
         theme::panel_title(ui, "Réglages");
         ui.add_space(8.0);
+        if auralis_audio::asio_available() {
+            self.asio_toggle(ui);
+            ui.add_space(10.0);
+            ui.separator();
+        }
         if self.selection.source == Source::Generator {
             ui.label(RichText::new("Générateur").color(TEXT_SECONDARY));
             let generator = self.audio.generator.clone();
@@ -629,6 +636,37 @@ impl AuralisApp {
             }
             _ => {}
         }
+    }
+
+    /// ASIO is opt-in: drivers are only loaded once the user enables them.
+    fn asio_toggle(&mut self, ui: &mut Ui) {
+        let mut enabled = auralis_audio::asio_enabled();
+        if ui
+            .checkbox(&mut enabled, "Pilotes ASIO")
+            .on_hover_text(
+                "Latence plus faible avec une interface ASIO (table de mixage, carte son pro). \
+                 Désactivé, Auralis n'utilise que WASAPI et ne charge aucun pilote ASIO.",
+            )
+            .changed()
+        {
+            auralis_audio::set_asio_enabled(enabled);
+            self.devices = auralis_audio::list_input_devices();
+            let on_asio = matches!(&self.selection.source, Source::Device { id, .. } if id.starts_with("asio:"));
+            if !enabled && on_asio {
+                self.buffer_range = None;
+                self.select(Selection {
+                    source: Source::Generator,
+                    pair: (0, 1),
+                    buffer_frames: None,
+                    pair_b: None,
+                });
+            }
+        }
+        ui.label(
+            RichText::new("Les entrées ASIO apparaissent dans le sélecteur d'entrée.")
+                .size(11.0)
+                .color(TEXT_MUTED),
+        );
     }
 
     fn send_analysis_settings(&self) {
@@ -987,10 +1025,12 @@ fn disconnected_banner(ui: &mut Ui, name: &str, reason: &str) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(format!("Entrée indisponible : {name}")).color(TEXT).strong());
-            ui.label(
-                RichText::new("Reconnexion automatique dès qu'elle revient. Vérifie le câble USB ou choisis une autre entrée.")
-                    .color(TEXT_SECONDARY),
-            );
+            let hint = if reason.contains("ASIO désactivés") {
+                "Coche « Pilotes ASIO » dans les réglages ou choisis une autre entrée."
+            } else {
+                "Reconnexion automatique dès qu'elle revient. Vérifie le câble USB ou choisis une autre entrée."
+            };
+            ui.label(RichText::new(hint).color(TEXT_SECONDARY));
             ui.label(RichText::new(reason).size(11.0).color(TEXT_MUTED));
         });
 }

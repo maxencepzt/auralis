@@ -12,7 +12,10 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-pub use device::{InputDevice, buffer_size_range, list_input_devices};
+pub use device::{
+    InputDevice, asio_available, asio_enabled, buffer_size_range, list_input_devices,
+    set_asio_enabled,
+};
 pub use generator::{GENERATOR_BLOCK, GENERATOR_RATE, GeneratorParams, Synth, Waveform};
 
 const RETRY_INTERVAL: Duration = Duration::from_millis(500);

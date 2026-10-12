@@ -26,11 +26,31 @@ pub(crate) fn host_lock() -> MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Inputs of the default host, then of ASIO when built with the `asio` feature.
+/// Off by default: listing or opening ASIO loads every installed ASIO driver into the
+/// process, and a faulty driver can take the app down.
+static ASIO_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether this build can talk to ASIO drivers (Windows with the `asio` feature).
+pub const fn asio_available() -> bool {
+    cfg!(all(windows, feature = "asio"))
+}
+
+/// Lets the user opt in to ASIO drivers; no effect when [`asio_available`] is false.
+pub fn set_asio_enabled(enabled: bool) {
+    ASIO_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub fn asio_enabled() -> bool {
+    asio_available() && ASIO_ENABLED.load(Ordering::Relaxed)
+}
+
+/// Inputs of the default host, then of ASIO when available and enabled.
 pub fn list_input_devices() -> Vec<InputDevice> {
     let _guard = host_lock();
     #[cfg(all(windows, feature = "asio"))]
-    let asio = cpal::host_from_id(cpal::HostId::Asio).ok();
+    let asio = asio_enabled()
+        .then(|| cpal::host_from_id(cpal::HostId::Asio).ok())
+        .flatten();
     #[cfg(not(all(windows, feature = "asio")))]
     let asio = None;
     [Some(cpal::default_host()), asio]
@@ -65,6 +85,13 @@ pub fn buffer_size_range(device_id: &str) -> Option<(u32, u32)> {
 /// Looks `id` up in its own host (WASAPI, ASIO…), not just the default one.
 fn find(id: &str) -> Result<(cpal::Device, cpal::DeviceId), cpal::Error> {
     let id: cpal::DeviceId = id.parse()?;
+    // A remembered ASIO device must not load drivers while ASIO is switched off.
+    if id.host().name() == "ASIO" && !asio_enabled() {
+        return Err(cpal::Error::with_message(
+            ErrorKind::DeviceNotAvailable,
+            "pilotes ASIO désactivés dans les réglages",
+        ));
+    }
     let device = cpal::host_from_id(id.host())?
         .device_by_id(&id)
         .ok_or(cpal::Error::from(ErrorKind::DeviceNotAvailable))?;
