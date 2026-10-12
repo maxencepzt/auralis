@@ -13,7 +13,7 @@ use crate::widgets::segmented;
 const SCOPE_ID: u64 = 1;
 const MAX_AUTO_GAIN: f32 = 1000.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Display {
     #[default]
     Overlay,

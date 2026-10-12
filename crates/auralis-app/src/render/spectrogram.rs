@@ -16,7 +16,7 @@ use wgpu::util::DeviceExt as _;
 
 use crate::theme::SIGNAL;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Palette {
     /// Glace
     #[default]

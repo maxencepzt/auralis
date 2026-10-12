@@ -1,5 +1,6 @@
 //! Oscilloscope helpers: trigger search, window resampling, waveform statistics.
 
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Trigger {
     /// Locked on the detected period so a periodic wave stands still.

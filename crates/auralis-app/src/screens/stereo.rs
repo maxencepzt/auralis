@@ -9,8 +9,8 @@
 use std::f32::consts::{FRAC_PI_4, PI};
 
 use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Layout, Mesh, Painter, Pos2, Rect, RichText, Sense,
-    Shape, Stroke, Ui, UiBuilder, pos2, vec2,
+    self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui,
+    pos2, vec2,
 };
 
 use crate::engine::Snapshot;
@@ -43,7 +43,7 @@ const BANDS: [(&str, &str); 3] = [
     ("Aigus", "> 4 kHz"),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum GonioMode {
     /// Diamond with M, S, L, R axes.
     #[default]
@@ -218,7 +218,7 @@ pub fn screen(ui: &mut Ui, snap: &Snapshot, view: &mut StereoView) {
     };
     let mode = view.mode;
     view.cloud(snap, mode);
-    panel_at(ui, gonio, "Goniomètre", &aside, |p, r| {
+    theme::panel_at(ui, gonio, "Goniomètre", &aside, |p, r| {
         let plot = match mode {
             GonioMode::Lissajous => paint_diamond(p, r, 12.0),
             GonioMode::Polar => paint_half_disc(p, r),
@@ -232,7 +232,7 @@ pub fn screen(ui: &mut Ui, snap: &Snapshot, view: &mut StereoView) {
         view.mono == Mono::Problem && view.mono_alert && !view.silent,
         0.4,
     );
-    panel_at(ui, corr, "Corrélation de phase", "−1 … +1", |p, r| {
+    theme::panel_at(ui, corr, "Corrélation de phase", "−1 … +1", |p, r| {
         paint_correlation(p, r, view, alert, pulse);
     });
     // Tall enough: the band table gets its own panel, rows spread over the height.
@@ -242,12 +242,12 @@ pub fn screen(ui: &mut Ui, snap: &Snapshot, view: &mut StereoView) {
             Rect::from_min_max(image.min, pos2(image.right(), split)),
             Rect::from_min_max(pos2(image.left(), split + GAP), image.max),
         );
-        panel_at(ui, image, "Image stéréo", "", |p, r| {
+        theme::panel_at(ui, image, "Image stéréo", "", |p, r| {
             paint_image(p, r, view, false);
         });
-        panel_at(ui, bands, "Par bande", "", |p, r| paint_bands(p, r, view));
+        theme::panel_at(ui, bands, "Par bande", "", |p, r| paint_bands(p, r, view));
     } else {
-        panel_at(ui, image, "Image stéréo", "", |p, r| {
+        theme::panel_at(ui, image, "Image stéréo", "", |p, r| {
             paint_image(p, r, view, true);
         });
     }
@@ -352,28 +352,6 @@ pub fn settings_ui(ui: &mut Ui, view: &mut StereoView) {
 fn label(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
     ui.label(RichText::new(text).color(TEXT_MUTED));
-}
-
-/// Standard panel filling `rect`: title row (with a muted aside on the right), then a
-/// painted body using the remaining space.
-fn panel_at(ui: &mut Ui, rect: Rect, title: &str, aside: &str, body: impl FnOnce(&Painter, Rect)) {
-    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-    theme::panel().show(&mut child, |ui| {
-        ui.set_min_size(ui.available_size());
-        ui.horizontal(|ui| {
-            theme::panel_title(ui, title);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(aside)
-                        .font(theme::mono(11.0))
-                        .color(TEXT_MUTED),
-                );
-            });
-        });
-        ui.add_space(8.0);
-        let (body_rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-        body(&ui.painter_at(body_rect.expand(2.0)), body_rect);
-    });
 }
 
 fn paint_cloud(p: &Painter, plot: Rect, id: u64, view: &StereoView, dt: f32) {

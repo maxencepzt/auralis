@@ -64,7 +64,7 @@ pub const GONIO_POINTS: usize = 4096;
 /// Stereo analysis bands: lows < 200 Hz, mids 200 Hz – 4 kHz, highs > 4 kHz.
 pub const BAND_EDGES_HZ: [f32; 2] = [200.0, 4000.0];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PitchRange {
     #[default]
     Auto,
@@ -85,7 +85,8 @@ impl PitchRange {
 }
 
 /// Shared pitch detection (spectrum label, scope trigger, tuner).
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(default)]
 pub struct PitchSettings {
     pub algorithm: Algorithm,
     pub range: PitchRange,
@@ -93,7 +94,8 @@ pub struct PitchSettings {
     pub channel: ChannelMode,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
 pub struct ScopeSettings {
     pub trigger: Trigger,
     /// Trigger level, linear (−1..1).
@@ -111,7 +113,7 @@ impl Default for ScopeSettings {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ChannelMode {
     /// Average of the L and R power spectra.
     #[default]
@@ -123,11 +125,13 @@ pub enum ChannelMode {
 }
 
 /// Settings the analysis thread needs; anything purely visual stays in the UI.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
 pub struct AnalysisSettings {
     pub fft_size: usize,
     pub window: WindowKind,
     /// Octave fraction N for 1/N-octave smoothing, `None` = off.
+    #[serde(with = "smoothing_as_number")]
     pub smoothing: Option<f32>,
     pub slope_db_per_oct: f32,
     pub channel: ChannelMode,
@@ -857,5 +861,20 @@ impl StereoStage {
         let pos = self.gonio_pos;
         snap.gonio[..GONIO_POINTS - pos].copy_from_slice(&self.gonio[pos..]);
         snap.gonio[GONIO_POINTS - pos..].copy_from_slice(&self.gonio[..pos]);
+    }
+}
+
+/// `None` would simply be omitted from TOML and come back as the default on load, so
+/// "no smoothing" is written explicitly as 0.
+mod smoothing_as_number {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &Option<f32>, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_f32(value.unwrap_or(0.0))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+        let n = f32::deserialize(d)?;
+        Ok((n > 0.0).then_some(n))
     }
 }

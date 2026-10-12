@@ -4,6 +4,7 @@ mod app;
 mod engine;
 mod render;
 mod screens;
+mod settings;
 mod theme;
 mod widgets;
 
@@ -17,10 +18,12 @@ fn main() -> eframe::Result {
         )
         .init();
 
+    let settings = settings::load();
+    let size = settings.window_size.unwrap_or([1360.0, 840.0]);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Auralis")
-            .with_inner_size([1360.0, 840.0])
+            .with_inner_size(size)
             .with_min_inner_size([960.0, 600.0])
             .with_icon(egui::IconData {
                 rgba: include_bytes!("../assets/icon-256.rgba").to_vec(),
@@ -38,6 +41,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Auralis",
         options,
-        Box::new(|cc| Ok(Box::new(app::AuralisApp::new(cc)?))),
+        Box::new(|cc| Ok(Box::new(app::AuralisApp::new(cc, settings)?))),
     )
 }

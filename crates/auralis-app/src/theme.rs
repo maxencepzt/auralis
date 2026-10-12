@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin,
-    Stroke, TextStyle, text::LayoutJob,
+    self, Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame,
+    Layout, Margin, Painter, Rect, RichText, Sense, Stroke, TextStyle, Ui, UiBuilder,
+    text::LayoutJob,
 };
 
 pub const APP_BG: Color32 = Color32::from_rgb(0x0B, 0x0D, 0x11);
@@ -150,6 +151,38 @@ pub fn fr(value: f64, decimals: usize) -> String {
     format!("{value:.decimals$}")
         .replace('.', ",")
         .replace('-', "\u{2212}")
+}
+
+/// Standard panel filling `rect`: title row (with a muted aside on the right), then a
+/// painted body using the remaining space.
+/// Panel with title and right-aligned aside text filling `rect`; `body` paints the content.
+pub fn panel_at(
+    ui: &mut Ui,
+    rect: Rect,
+    title: &str,
+    aside: &str,
+    body: impl FnOnce(&Painter, Rect),
+) {
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+    panel().show(&mut child, |ui| {
+        ui.set_min_size(ui.available_size());
+        ui.horizontal(|ui| {
+            panel_title(ui, title);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(aside).font(mono(11.0)).color(TEXT_MUTED));
+            });
+        });
+        ui.add_space(4.0);
+        let (r, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        body(&ui.painter_at(r.expand(4.0)), r);
+    });
+}
+
+/// Linear blend in gamma space, `t` clamped to 0..1.
+pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let l = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
 #[cfg(test)]

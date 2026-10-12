@@ -1,5 +1,6 @@
 //! Spectrogram column mapping: FFT bins (dB) → fixed number of rows on a frequency scale.
 
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FreqScale {
     #[default]

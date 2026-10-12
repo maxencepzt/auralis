@@ -7,8 +7,8 @@ use auralis_dsp::notes::{self, Notation, NoteInfo};
 use auralis_dsp::pitch::Algorithm;
 use auralis_dsp::spectrum::FLOOR_DB;
 use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Layout, Mesh, Painter, Pos2, Rect, RichText, Sense,
-    Shape, Stroke, Ui, UiBuilder, epaint::PathShape, pos2, text::LayoutJob, vec2,
+    self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui,
+    epaint::PathShape, pos2, text::LayoutJob, vec2,
 };
 
 use crate::engine::{ChannelMode, HARMONICS, PitchRange, PitchSettings, Snapshot};
@@ -214,36 +214,14 @@ pub fn screen(ui: &mut Ui, snap: &Snapshot, view: &TunerView, notation: Notation
         notes::note_name(69, notation),
         fr(f64::from(view.a4_hz), 0)
     );
-    panel_at(ui, gauge, "Accordeur", &reference, |p, r| {
+    theme::panel_at(ui, gauge, "Accordeur", &reference, |p, r| {
         paint_gauge(p, r, view, notation);
     });
-    panel_at(ui, harmonics, "Harmoniques", "timbre du son", |p, r| {
+    theme::panel_at(ui, harmonics, "Harmoniques", "timbre du son", |p, r| {
         paint_harmonics(p, r, view);
     });
-    panel_at(ui, history, "Historique de justesse", "10 s", |p, r| {
+    theme::panel_at(ui, history, "Historique de justesse", "10 s", |p, r| {
         paint_history(p, r, view);
-    });
-}
-
-/// Standard panel filling `rect`: title row (with a muted aside on the right), then a
-/// painted body using the remaining space.
-fn panel_at(ui: &mut Ui, rect: Rect, title: &str, aside: &str, body: impl FnOnce(&Painter, Rect)) {
-    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-    theme::panel().show(&mut child, |ui| {
-        ui.set_min_size(ui.available_size());
-        ui.horizontal(|ui| {
-            theme::panel_title(ui, title);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(aside)
-                        .font(theme::mono(11.0))
-                        .color(TEXT_MUTED),
-                );
-            });
-        });
-        ui.add_space(4.0);
-        let (r, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-        body(&ui.painter_at(r.expand(4.0)), r);
     });
 }
 
@@ -367,7 +345,7 @@ fn paint_gauge(p: &Painter, rect: Rect, view: &TunerView, notation: Notation) {
 
     // Needle with glow; muted and centered when idle.
     let live = state_color(view.needle_cents);
-    let color = lerp_color(TEXT_MUTED, live, view.presence);
+    let color = theme::lerp_color(TEXT_MUTED, live, view.presence);
     let alpha = 0.35 + 0.65 * view.presence;
     let tip = polar(center, r + band / 2.0, view.needle_cents);
     let base = polar(center, 14.0, view.needle_cents);
@@ -489,7 +467,7 @@ fn paint_harmonics(p: &Painter, rect: Rect, view: &TunerView) {
         );
         let t = 1.0 - db / HARMONIC_FLOOR_DB;
         let mut mesh = Mesh::default();
-        let top_color = lerp_color(METER_LOW, SIGNAL, t);
+        let top_color = theme::lerp_color(METER_LOW, SIGNAL, t);
         mesh.colored_vertex(bar.left_bottom(), METER_LOW.gamma_multiply(0.6));
         mesh.colored_vertex(bar.right_bottom(), METER_LOW.gamma_multiply(0.6));
         mesh.colored_vertex(bar.right_top(), top_color);
@@ -679,12 +657,6 @@ pub fn settings_ui(
 fn label(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
     ui.label(RichText::new(text).color(TEXT_MUTED));
-}
-
-fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let l = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
-    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
 #[cfg(test)]

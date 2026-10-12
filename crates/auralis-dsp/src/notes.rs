@@ -1,6 +1,7 @@
 //! Equal-tempered note naming. Scientific octave numbering: La4 / A4 = reference (440 Hz),
 //! so 110 Hz is La2.
 
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Notation {
     /// Do Ré Mi Fa Sol La Si

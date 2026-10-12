@@ -11,8 +11,11 @@ name = "auralis"
 path = "src/main.rs"
 
 [dependencies]
-auralis-audio.workspace = true
-auralis-dsp.workspace = true
+auralis-audio = { workspace = true, features = ["serde"] }
+auralis-dsp = { workspace = true, features = ["serde"] }
+serde.workspace = true
+toml.workspace = true
+directories.workspace = true
 eframe.workspace = true
 triple_buffer.workspace = true
 rtrb.workspace = true

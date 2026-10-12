@@ -7,5 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+serde = { workspace = true, optional = true }
 realfft.workspace = true
 ebur128.workspace = true
+
+[features]
+serde = ["dep:serde"]

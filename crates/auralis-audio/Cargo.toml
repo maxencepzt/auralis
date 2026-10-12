@@ -7,10 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+serde = { workspace = true, optional = true }
 cpal.workspace = true
 rtrb.workspace = true
 tracing.workspace = true
 
 [features]
+serde = ["dep:serde"]
 # ASIO host on Windows (needs libclang + the Steinberg SDK at build time).
 asio = ["cpal/asio"]

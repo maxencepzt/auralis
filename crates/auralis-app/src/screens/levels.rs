@@ -2,8 +2,8 @@
 
 use auralis_dsp::level::{Ballistics, SILENCE_DB, to_db};
 use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Layout, Mesh, Painter, Pos2, Rect, RichText, Sense,
-    Shape, Stroke, Ui, UiBuilder, epaint::PathShape, pos2, vec2,
+    self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui,
+    epaint::PathShape, pos2, vec2,
 };
 
 use crate::engine::{LOUDNESS_HISTORY, LOUDNESS_HISTORY_HZ, Snapshot};
@@ -13,7 +13,7 @@ use crate::theme::{
 };
 use crate::widgets::{METER_MIN_DB, segmented};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Target {
     /// −14 LUFS
     #[default]
@@ -36,7 +36,7 @@ impl Target {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Scale {
     #[default]
     Dbfs,
@@ -82,7 +82,7 @@ impl Scale {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Hold {
     OneSecond,
     #[default]
@@ -245,12 +245,6 @@ fn db_to_y(rect: Rect, db: f32) -> f32 {
     rect.bottom() - t * rect.height()
 }
 
-fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let l = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
-    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
-}
-
 fn dash() -> String {
     "\u{2014}".to_owned()
 }
@@ -296,40 +290,18 @@ pub fn screen(ui: &mut Ui, snap: &Snapshot, view: &LevelsView) {
     );
     let history = Rect::from_min_max(pos2(right_x, values.bottom() + GAP), full.max);
 
-    panel_at(ui, meters, "Niveaux", view.scale.label(), |p, r| {
+    theme::panel_at(ui, meters, "Niveaux", view.scale.label(), |p, r| {
         paint_meters(p, r, snap, view, 4);
     });
     let target = match view.target.lufs() {
         Some(t) => format!("cible {} LUFS", fr(f64::from(t), 0)),
         None => "sans cible".to_owned(),
     };
-    panel_at(ui, values, "Loudness", &target, |p, r| {
+    theme::panel_at(ui, values, "Loudness", &target, |p, r| {
         paint_values(p, r, view);
     });
-    panel_at(ui, history, "Historique", "60 s", |p, r| {
+    theme::panel_at(ui, history, "Historique", "60 s", |p, r| {
         paint_history(p, r, snap, view.target.lufs());
-    });
-}
-
-/// Standard panel filling `rect`: title row (with a muted aside on the right), then a
-/// painted body using the remaining space.
-fn panel_at(ui: &mut Ui, rect: Rect, title: &str, aside: &str, body: impl FnOnce(&Painter, Rect)) {
-    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-    theme::panel().show(&mut child, |ui| {
-        ui.set_min_size(ui.available_size());
-        ui.horizontal(|ui| {
-            theme::panel_title(ui, title);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(aside)
-                        .font(theme::mono(11.0))
-                        .color(TEXT_MUTED),
-                );
-            });
-        });
-        ui.add_space(4.0);
-        let (r, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-        body(&ui.painter_at(r.expand(4.0)), r);
     });
 }
 
@@ -501,7 +473,7 @@ fn paint_bar(p: &Painter, rect: Rect, rms_db: f32, peak_db: f32, scale: Scale) {
         if top <= lo {
             break;
         }
-        let c_top = lerp_color(c_lo, c_hi, (top - lo) / (hi - lo));
+        let c_top = theme::lerp_color(c_lo, c_hi, (top - lo) / (hi - lo));
         let (y0, y1) = (db_to_y(rect, lo), db_to_y(rect, top));
         let i = mesh.vertices.len() as u32;
         mesh.colored_vertex(pos2(rect.left(), y0), c_lo);

@@ -15,10 +15,11 @@ use crate::screens::spectrogram::{self as spectrogram_screen, SpectrogramView};
 use crate::screens::spectrum::{self as spectrum_screen, SpectrumView};
 use crate::screens::stereo::{self as stereo_screen, StereoView};
 use crate::screens::tuner::{self as tuner_screen, TunerView};
+use crate::settings::{self, Settings};
 use crate::theme::{self, ALERT, BORDER, PEAK, SIGNAL, TEXT, TEXT_MUTED, TEXT_SECONDARY, fr};
 use crate::widgets;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Overview,
     Spectrum,
@@ -78,48 +79,174 @@ pub struct AuralisApp {
     levels_view: LevelsView,
     stereo_view: StereoView,
     stats: Stats,
+    /// Last settings written to disk.
+    saved: Settings,
+    saved_at: Instant,
 }
 
 impl AuralisApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> std::io::Result<Self> {
+    pub fn new(cc: &eframe::CreationContext<'_>, saved: Settings) -> std::io::Result<Self> {
         theme::install(&cc.egui_ctx);
+        // The last device is reopened even if absent: the supervisor waits for it.
         let selection = Selection {
-            source: Source::Generator,
-            pair: (0, 1),
-            buffer_frames: None,
+            source: match &saved.input.device_id {
+                Some(id) => Source::Device {
+                    id: id.clone(),
+                    name: saved.input.device_name.clone(),
+                },
+                None => Source::Generator,
+            },
+            pair: saved.input.pair,
+            buffer_frames: saved.input.buffer_frames,
         };
         let (audio, streams) = AudioInput::start(selection.clone())?;
-        let analysis = AnalysisSettings::default();
+        let generator = &audio.generator;
+        generator.set_waveform(saved.generator.waveform);
+        generator.set_freq_hz(saved.generator.freq_hz);
+        generator.set_level_db(saved.generator.level_db);
+        let analysis = saved.analysis;
         let engine = engine::spawn(streams, analysis)?;
         if let Some(rs) = cc.wgpu_render_state.as_ref() {
             render::spectrum::init(rs);
             render::scope::init(rs);
             render::spectrogram::init(rs, SPECTROGRAM_ROWS as u32, engine::SPECTROGRAM_CAPACITY);
         }
+        let buffer_range = saved
+            .input
+            .device_id
+            .as_deref()
+            .and_then(auralis_audio::buffer_size_range);
+        let s = &saved;
         Ok(Self {
             audio,
             engine,
             snap: Snapshot::default(),
             analysis,
-            spectrum_view: SpectrumView::default(),
-            spectrogram_view: SpectrogramView::default(),
-            scope_view: ScopeView::default(),
-            tuner_view: TunerView::default(),
+            spectrum_view: SpectrumView {
+                note_markers: s.note_markers,
+                ..SpectrumView::default()
+            },
+            spectrogram_view: SpectrogramView {
+                palette: s.spectrogram.palette,
+                seconds: s.spectrogram.seconds,
+                range_db: s.spectrogram.range_db,
+                vertical: s.spectrogram.vertical,
+            },
+            scope_view: {
+                let mut v = ScopeView::default();
+                v.display = s.scope.display;
+                v.persistence = s.scope.persistence;
+                v.auto_gain = s.scope.auto_gain;
+                v
+            },
+            tuner_view: {
+                let mut v = TunerView::default();
+                v.a4_hz = s.tuner.a4_hz;
+                v
+            },
             axis_mapper: spectrogram_screen::axis_mapper(analysis.spectrogram_scale),
             column_buf: Vec::new(),
             spectrogram_generation: 0,
-            notation: Notation::French,
+            notation: s.tuner.notation,
             frozen: false,
-            screen: Screen::Overview,
-            show_settings: true,
+            screen: s.screen,
+            show_settings: s.show_settings,
             selection,
             devices: auralis_audio::list_input_devices(),
             devices_listed: true,
-            buffer_range: None,
-            levels_view: LevelsView::default(),
-            stereo_view: StereoView::default(),
+            buffer_range,
+            levels_view: {
+                let mut v = LevelsView::default();
+                v.target = s.levels.target;
+                v.scale = s.levels.scale;
+                v.hold = s.levels.hold;
+                v
+            },
+            stereo_view: {
+                let mut v = StereoView::default();
+                v.mode = s.stereo.mode;
+                v.persistence = s.stereo.persistence;
+                v.zoom = s.stereo.zoom;
+                v.auto_gain = s.stereo.auto_gain;
+                v.mono_alert = s.stereo.mono_alert;
+                v
+            },
             stats: Stats::new(),
+            saved,
+            saved_at: Instant::now(),
         })
+    }
+
+    /// Current state as persisted settings.
+    fn settings(&self, window_size: Option<[f32; 2]>) -> Settings {
+        let g = &self.audio.generator;
+        Settings {
+            window_size,
+            screen: self.screen,
+            show_settings: self.show_settings,
+            input: settings::Input {
+                device_id: match &self.selection.source {
+                    Source::Device { id, .. } => Some(id.clone()),
+                    Source::Generator => None,
+                },
+                device_name: match &self.selection.source {
+                    Source::Device { name, .. } => name.clone(),
+                    Source::Generator => String::new(),
+                },
+                pair: self.selection.pair,
+                buffer_frames: self.selection.buffer_frames,
+            },
+            generator: settings::Generator {
+                waveform: g.waveform(),
+                freq_hz: g.freq_hz(),
+                level_db: g.level_db(),
+            },
+            analysis: self.analysis,
+            note_markers: self.spectrum_view.note_markers,
+            spectrogram: settings::Spectrogram {
+                palette: self.spectrogram_view.palette,
+                seconds: self.spectrogram_view.seconds,
+                range_db: self.spectrogram_view.range_db,
+                vertical: self.spectrogram_view.vertical,
+            },
+            scope: settings::Scope {
+                display: self.scope_view.display,
+                persistence: self.scope_view.persistence,
+                auto_gain: self.scope_view.auto_gain,
+            },
+            tuner: settings::Tuner {
+                a4_hz: self.tuner_view.a4_hz,
+                notation: self.notation,
+            },
+            levels: settings::Levels {
+                target: self.levels_view.target,
+                scale: self.levels_view.scale,
+                hold: self.levels_view.hold,
+            },
+            stereo: settings::Stereo {
+                mode: self.stereo_view.mode,
+                persistence: self.stereo_view.persistence,
+                zoom: self.stereo_view.zoom,
+                auto_gain: self.stereo_view.auto_gain,
+                mono_alert: self.stereo_view.mono_alert,
+            },
+        }
+    }
+
+    /// Saves at most every 2 s, and only when something changed.
+    fn autosave(&mut self, ui: &Ui) {
+        if self.saved_at.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.saved_at = Instant::now();
+        let size = ui
+            .input(|i| i.viewport().inner_rect)
+            .map(|r| [r.width(), r.height()]);
+        let current = self.settings(size.or(self.saved.window_size));
+        if current != self.saved {
+            settings::save(&current);
+            self.saved = current;
+        }
     }
 
     fn select(&mut self, selection: Selection) {
@@ -666,11 +793,20 @@ impl eframe::App for AuralisApp {
                 }
             });
 
+        self.autosave(ui);
+
         // Continuous repaint while audio flows; otherwise just poll the status.
         if matches!(status, Status::Running(_)) {
             ui.ctx().request_repaint();
         } else {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    fn on_exit(&mut self) {
+        let current = self.settings(self.saved.window_size);
+        if current != self.saved {
+            settings::save(&current);
         }
     }
 

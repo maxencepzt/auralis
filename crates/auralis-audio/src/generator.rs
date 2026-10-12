@@ -14,6 +14,7 @@ pub const GENERATOR_RATE: u32 = 48_000;
 pub const GENERATOR_BLOCK: u32 = 256;
 const SWEEP_SECONDS: f32 = 10.0;
 
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Waveform {
     #[default]
