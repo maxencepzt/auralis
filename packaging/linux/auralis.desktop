@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Auralis
+Comment=Analyseur audio temps réel
+Exec=auralis
+Icon=auralis
+Categories=AudioVideo;Audio;
+Terminal=false

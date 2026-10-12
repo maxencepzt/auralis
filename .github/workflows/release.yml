@@ -1,0 +1,82 @@
+name: Release
+
+# Builds the packaged app: Windows exe (WASAPI, and WASAPI + ASIO), macOS .app, Linux AppImage.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p auralis-app
+      - run: Copy-Item target/release/auralis.exe auralis.exe
+      # ASIO build: bindgen uses the runner's LLVM; asio-sys downloads the Steinberg SDK.
+      - run: cargo build --release -p auralis-app --features asio
+      - run: Copy-Item target/release/auralis.exe auralis-asio.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: auralis-windows
+          path: |
+            auralis.exe
+            auralis-asio.exe
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p auralis-app
+      - name: Bundle Auralis.app
+        run: |
+          VERSION=$(cargo pkgid -p auralis-app | sed 's/.*[#@]//')
+          APP=Auralis.app/Contents
+          mkdir -p $APP/MacOS $APP/Resources Auralis.iconset
+          cp target/release/auralis $APP/MacOS/
+          sed "s/VERSION/$VERSION/g" packaging/macos/Info.plist > $APP/Info.plist
+          for s in 16 32 128 256 512; do
+            sips -z $s $s crates/auralis-app/assets/icon.png --out Auralis.iconset/icon_${s}x${s}.png
+            sips -z $((s*2)) $((s*2)) crates/auralis-app/assets/icon.png --out Auralis.iconset/icon_${s}x${s}@2x.png
+          done
+          iconutil -c icns Auralis.iconset -o $APP/Resources/Auralis.icns
+          ditto -c -k --keepParent Auralis.app Auralis-macos.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: auralis-macos
+          path: Auralis-macos.zip
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libxkbcommon-dev libfuse2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p auralis-app
+      - name: Build AppImage
+        run: |
+          mkdir -p AppDir/usr/bin AppDir/usr/share/icons/hicolor/512x512/apps
+          cp target/release/auralis AppDir/usr/bin/
+          cp packaging/linux/auralis.desktop AppDir/
+          cp crates/auralis-app/assets/icon.png AppDir/auralis.png
+          cp crates/auralis-app/assets/icon.png AppDir/usr/share/icons/hicolor/512x512/apps/auralis.png
+          printf '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/auralis" "$@"\n' > AppDir/AppRun
+          chmod +x AppDir/AppRun
+          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          ARCH=x86_64 ./appimagetool-x86_64.AppImage AppDir Auralis-x86_64.AppImage
+      - uses: actions/upload-artifact@v7
+        with:
+          name: auralis-linux
+          path: Auralis-x86_64.AppImage
