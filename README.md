@@ -8,6 +8,13 @@ Analyseur audio temps réel pour Windows, macOS et Linux, écrit en Rust : spect
 cargo run --release -p auralis-app
 ```
 
+Fonctions en plus du cahier des charges :
+
+- **Spectre multi-résolution** (option « Multi », par défaut) : FFT de 16384 points dans le grave, 4096 dans le médium, 1024 dans l'aigu, raccordées en douceur.
+- **Harmoniques et clavier** : repères H2 à H16 de la note détectée et clavier de piano sous l'axe des fréquences.
+- **Comparaison de deux entrées** : « Comparaison » dans les réglages du Spectre superpose une deuxième paire de canaux (« Entrée 2 ») et surligne en rouge les zones de masquage.
+- **Enregistreur rétroactif** : le bouton « 30 s » de la barre du haut sauve les 30 dernières secondes en WAV dans `Musique/Auralis`.
+
 Choisis l'entrée dans la barre du haut : « Générateur de test » pour essayer sans matériel, ou ta carte son / table de mixage, puis la paire de canaux. Les réglages de chaque écran sont dans le panneau « Réglages » à droite. Tout est mémorisé entre deux lancements (dossier de configuration de l'OS, `settings.toml`).
 
 ## ASIO (Windows, optionnel)

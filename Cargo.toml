@@ -34,6 +34,10 @@ opt-level = 2
 # Dependency debug info costs gigabytes of disk for nothing we step into.
 debug = false
 
+[profile.dev.package.auralis-dsp]
+# Unoptimized FFT chains lag behind real time in debug builds (latency readout triples).
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

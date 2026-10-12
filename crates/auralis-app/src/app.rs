@@ -293,11 +293,13 @@ impl AuralisApp {
                 {
                     self.show_settings = !self.show_settings;
                 }
-                let record = ui
-                    .button(RichText::new("● 30 s").color(ALERT))
-                    .on_hover_text(
-                        "Enregistrer les 30 dernières secondes en WAV (dossier Musique / Auralis)",
-                    );
+                // IBM Plex has no "●": leave room in the label and paint the dot.
+                let record = ui.button(RichText::new("    30 s").color(ALERT));
+                let dot = record.rect.left_center() + vec2(15.0, 0.0);
+                ui.painter().circle_filled(dot, 4.5, ALERT);
+                let record = record.on_hover_text(
+                    "Enregistrer les 30 dernières secondes en WAV (dossier Musique / Auralis)",
+                );
                 if record.clicked() {
                     let _ = self.engine.commands.send(Command::SaveRecording);
                     self.toast = Some(("Enregistrement…".into(), TEXT_MUTED, Instant::now()));

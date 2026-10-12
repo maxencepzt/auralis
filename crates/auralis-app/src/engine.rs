@@ -728,23 +728,22 @@ impl Spectrum {
 /// Per-chain display-point weights: each chain owns its band, with smooth (smoothstep)
 /// crossfades of ±`MULTI_FADE_OCT` octaves around the edges. One chain → all ones.
 fn crossfade_weights(chains: usize, resampler: &LogResampler) -> Vec<Box<[f32; SPECTRUM_POINTS]>> {
-    let mut weights = vec![Box::new([0.0; SPECTRUM_POINTS]); chains];
-    for p in 0..SPECTRUM_POINTS {
-        if chains == 1 {
-            weights[0][p] = 1.0;
-            continue;
-        }
+    let split = |p: usize| -> [f32; 3] {
         let f = resampler.freq_of_point(p);
         // Share of the band above each edge, 0..1.
-        let above = MULTI_EDGES_HZ.map(|edge| {
+        let [lo, hi] = MULTI_EDGES_HZ.map(|edge| {
             let t = ((f / edge).log2() / MULTI_FADE_OCT * 0.5 + 0.5).clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
         });
-        weights[0][p] = 1.0 - above[0];
-        weights[1][p] = above[0] * (1.0 - above[1]);
-        weights[2][p] = above[0] * above[1];
-    }
-    weights
+        [1.0 - lo, lo * (1.0 - hi), lo * hi]
+    };
+    (0..chains)
+        .map(|c| {
+            Box::new(std::array::from_fn(|p| {
+                if chains == 1 { 1.0 } else { split(p)[c] }
+            }))
+        })
+        .collect()
 }
 
 /// Spectrum-related settings; a change in any of them rebuilds the spectrum stage.
@@ -1079,4 +1078,34 @@ mod tests {
         let edge = at(250.0);
         assert!((edge[0] - 0.5).abs() < 0.05 && (edge[1] - 0.5).abs() < 0.05);
     }
+
+    /// Writes a real file in the Music folder (then deletes it): run with `-- --ignored`.
+    #[test]
+    #[ignore = "writes to the user's Music folder"]
+    fn save_recording_end_to_end() {
+        let selection = auralis_audio::Selection {
+            source: auralis_audio::Source::Generator,
+            pair: (0, 1),
+            buffer_frames: None,
+            pair_b: None,
+        };
+        let (_audio, streams) = auralis_audio::AudioInput::start(selection).unwrap();
+        let engine = spawn(streams, AnalysisSettings::default()).unwrap();
+        thread::sleep(Duration::from_secs(2));
+        engine.commands.send(Command::SaveRecording).unwrap();
+        let path = engine
+            .saved
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        let reader = hound::WavReader::open(&path).unwrap();
+        let spec = reader.spec();
+        let frames = reader.duration();
+        drop(reader);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((spec.channels, spec.sample_rate), (2, 48_000));
+        // About 2 s were buffered.
+        assert!((80_000..=120_000).contains(&frames), "{frames} frames");
+    }
+
 }
