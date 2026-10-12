@@ -1,0 +1,20 @@
+[package]
+name = "ondes-app"
+description = "Ondes: real-time audio analyzer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ondes"
+path = "src/main.rs"
+
+[dependencies]
+ondes-audio.workspace = true
+ondes-dsp.workspace = true
+eframe.workspace = true
+triple_buffer.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+sysinfo.workspace = true

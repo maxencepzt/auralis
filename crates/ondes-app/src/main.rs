@@ -1,0 +1,31 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod engine;
+mod theme;
+mod widgets;
+
+use eframe::egui;
+use tracing_subscriber::EnvFilter;
+
+fn main() -> eframe::Result {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,wgpu=warn,naga=warn".into()),
+        )
+        .init();
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Ondes")
+            .with_inner_size([1360.0, 840.0])
+            .with_min_inner_size([960.0, 600.0]),
+        renderer: eframe::Renderer::Wgpu,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Ondes",
+        options,
+        Box::new(|cc| Ok(Box::new(app::OndesApp::new(cc)?))),
+    )
+}
