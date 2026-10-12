@@ -8,10 +8,11 @@ mod engine;
 #[allow(dead_code)] // The demo only builds snapshots.
 #[path = "../src/recorder.rs"]
 mod recorder;
+#[path = "../src/render/scope.rs"]
+mod render_scope;
+// Inline `mod render { #[path] }` resolves through examples/render/, which only Windows tolerates.
 mod render {
-    #[allow(dead_code)] // The demo only draws dots.
-    #[path = "../../src/render/scope.rs"]
-    pub mod scope;
+    pub use super::render_scope as scope;
 }
 #[path = "../src/screens/stereo.rs"]
 mod stereo;

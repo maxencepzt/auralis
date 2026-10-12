@@ -8,6 +8,8 @@ mod engine;
 #[allow(dead_code)] // The demo only builds snapshots.
 #[path = "../src/recorder.rs"]
 mod recorder;
+#[path = "../src/render/spectrum.rs"]
+mod render_spectrum;
 #[allow(dead_code)] // The demo uses the plot, not every helper.
 #[path = "../src/screens/spectrum.rs"]
 mod spectrum_screen;
@@ -17,9 +19,9 @@ mod theme;
 #[allow(dead_code)]
 #[path = "../src/widgets.rs"]
 mod widgets;
+// Inline `mod render { #[path] }` resolves through examples/render/, which only Windows tolerates.
 mod render {
-    #[path = "../../src/render/spectrum.rs"]
-    pub mod spectrum;
+    pub use super::render_spectrum as spectrum;
 }
 
 use auralis_dsp::notes::Notation;
