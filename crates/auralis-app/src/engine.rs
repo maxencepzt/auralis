@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use auralis_audio::NewStream;
-use auralis_dsp::level::{MeanSquare, peak};
+use auralis_dsp::level::{MeanSquare, SILENCE_DB, peak};
 use auralis_dsp::pitch::{Algorithm, Pitch, PitchDetector, harmonic_levels};
 use auralis_dsp::scope::{Trigger, WaveStats, resample_window, trigger_start, wave_stats};
 use auralis_dsp::spectrogram::{ColumnMapper, FreqScale};
@@ -50,6 +50,13 @@ pub const SCOPE_DIVISIONS_X: f32 = 10.0;
 pub const SCOPE_DIVISIONS_Y: f32 = 8.0;
 /// Harmonics H1..H16 shown by the tuner.
 pub const HARMONICS: usize = 16;
+/// Loudness history: 60 s at 10 points per second, oldest first.
+pub const LOUDNESS_HISTORY: usize = 600;
+pub const LOUDNESS_HISTORY_HZ: f32 = 10.0;
+/// Latest L/R sample pairs for the goniometer.
+pub const GONIO_POINTS: usize = 4096;
+/// Stereo analysis bands: lows < 200 Hz, mids 200 Hz – 4 kHz, highs > 4 kHz.
+pub const BAND_EDGES_HZ: [f32; 2] = [200.0, 4000.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PitchRange {
@@ -145,6 +152,8 @@ impl Default for AnalysisSettings {
 pub enum Command {
     Settings(AnalysisSettings),
     ResetPeaks,
+    /// Restart integrated loudness, LRA, true peak max and clip counters.
+    ResetLoudness,
 }
 
 /// Latest analysis results. Plain data, overwritten in place (no allocation per hop).
@@ -171,6 +180,29 @@ pub struct Snapshot {
     /// False when the trigger found nothing and the window free-runs.
     pub scope_triggered: bool,
     pub scope_stats: [WaveStats; 2],
+    /// Linear sample peak since the last read and 300 ms RMS of Mid and Side.
+    pub mid_side_peak: [f32; 2],
+    pub mid_side_rms: [f32; 2],
+    /// Clip events (entries into |x| ≥ 0.999) per channel since the last loudness reset.
+    pub clips: [u32; 2],
+    /// LUFS; `None` while gated out or not measured yet.
+    pub momentary_lufs: Option<f32>,
+    pub short_term_lufs: Option<f32>,
+    pub integrated_lufs: Option<f32>,
+    pub integrated_s: f32,
+    pub loudness_range_lu: Option<f32>,
+    pub true_peak_max_db: f32,
+    /// Momentary and short-term LUFS history, oldest first, `f32::NAN` where unmeasured.
+    pub loudness_history: [[f32; LOUDNESS_HISTORY]; 2],
+    /// Whole-signal correlation, balance and width (see `auralis_dsp::stereo`).
+    pub correlation: f32,
+    pub balance: f32,
+    pub width: f32,
+    /// Per band (lows, mids, highs).
+    pub band_correlation: [f32; 3],
+    pub band_width: [f32; 3],
+    /// Latest L/R pairs, oldest first.
+    pub gonio: [[f32; 2]; GONIO_POINTS],
     /// Bumped whenever previously sent spectrogram columns become invalid.
     pub spectrogram_generation: u32,
     pub columns_per_s: f32,
@@ -191,6 +223,22 @@ impl Default for Snapshot {
             scope: [[0.0; SCOPE_POINTS]; 2],
             scope_triggered: false,
             scope_stats: [WaveStats::default(); 2],
+            mid_side_peak: [0.0; 2],
+            mid_side_rms: [0.0; 2],
+            clips: [0; 2],
+            momentary_lufs: None,
+            short_term_lufs: None,
+            integrated_lufs: None,
+            integrated_s: 0.0,
+            loudness_range_lu: None,
+            true_peak_max_db: SILENCE_DB,
+            loudness_history: [[f32::NAN; LOUDNESS_HISTORY]; 2],
+            correlation: 0.0,
+            balance: 0.0,
+            width: 0.0,
+            band_correlation: [0.0; 3],
+            band_width: [0.0; 3],
+            gonio: [[0.0; 2]; GONIO_POINTS],
             spectrogram_generation: 0,
             columns_per_s: COLUMN_RATE_TARGET,
         }
@@ -243,6 +291,7 @@ pub fn spawn(streams: Receiver<NewStream>, settings: AnalysisSettings) -> std::i
                         }
                         Command::Settings(_) => {}
                         Command::ResetPeaks => spectrum.peak.reset(),
+                        Command::ResetLoudness => {}
                     }
                 }
                 match streams.try_recv() {
