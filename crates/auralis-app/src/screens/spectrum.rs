@@ -81,10 +81,6 @@ fn hz_text(f: f32) -> String {
     format!("{} Hz", fr(f64::from(f), decimals))
 }
 
-pub fn note_text(f: f32, notation: Notation) -> String {
-    note_text_at(f, notation, 440.0)
-}
-
 fn note_text_at(f: f32, notation: Notation, a4_hz: f32) -> String {
     let n = notes::nearest_note(f, a4_hz);
     let cents = n.cents.round() as i32;
