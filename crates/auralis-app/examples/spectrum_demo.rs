@@ -1,23 +1,45 @@
-//! Visual check of the wgpu spectrum renderer with animated synthetic curves.
+//! Visual check of the spectrum screen: harmonic markers, piano keyboard, comparison input
+//! and masking zones, driven by animated synthetic spectra.
 //! Run: `cargo run -p auralis-app --example spectrum_demo`
 
-#[path = "../src/render/spectrum.rs"]
-mod spectrum;
-#[allow(dead_code)] // The demo only needs a few colors.
+#[allow(dead_code)] // The demo only builds snapshots.
+#[path = "../src/engine.rs"]
+mod engine;
+#[allow(dead_code)] // The demo only builds snapshots.
+#[path = "../src/recorder.rs"]
+mod recorder;
+#[allow(dead_code)] // The demo uses the plot, not every helper.
+#[path = "../src/screens/spectrum.rs"]
+mod spectrum_screen;
+#[allow(dead_code)]
 #[path = "../src/theme.rs"]
 mod theme;
+#[allow(dead_code)]
+#[path = "../src/widgets.rs"]
+mod widgets;
+mod render {
+    #[path = "../../src/render/spectrum.rs"]
+    pub mod spectrum;
+}
 
+use auralis_dsp::notes::Notation;
+use auralis_dsp::pitch::Pitch;
 use eframe::egui;
-
-const POINTS: usize = 1024;
-const DB_TOP: f32 = 0.0;
-const DB_BOTTOM: f32 = -96.0;
+use engine::{F_MAX, F_MIN, SPECTRUM_POINTS};
 
 fn main() -> eframe::Result {
+    // Optional `SPECTRUM_DEMO_SIZE=WxH` (points), e.g. to see the keyboard on a narrow plot.
+    let size = std::env::var("SPECTRUM_DEMO_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some([w.parse().ok()?, h.parse().ok()?])
+        })
+        .unwrap_or([1280.0, 640.0]);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("spectrum_demo")
-            .with_inner_size([1200.0, 600.0]),
+            .with_inner_size(size),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
@@ -25,7 +47,8 @@ fn main() -> eframe::Result {
         "spectrum_demo",
         options,
         Box::new(|cc| {
-            spectrum::init(
+            theme::install(&cc.egui_ctx);
+            render::spectrum::init(
                 cc.wgpu_render_state
                     .as_ref()
                     .ok_or("wgpu renderer required")?,
@@ -35,91 +58,116 @@ fn main() -> eframe::Result {
     )
 }
 
-#[derive(Default)]
 struct Demo {
-    live: Vec<f32>,
+    settings: engine::AnalysisSettings,
+    view: spectrum_screen::SpectrumView,
+    compare: Option<(u16, u16)>,
     peak: Vec<f32>,
-    reference: Vec<f32>,
     rng: u32,
 }
 
+impl Default for Demo {
+    fn default() -> Self {
+        Self {
+            settings: engine::AnalysisSettings::default(),
+            view: spectrum_screen::SpectrumView::default(),
+            compare: Some((2, 3)),
+            peak: vec![-96.0; SPECTRUM_POINTS],
+            rng: 0x1234_5678,
+        }
+    }
+}
+
 impl Demo {
-    fn update_curves(&mut self, t: f32) {
-        if self.live.is_empty() {
-            self.rng = 0x1234_5678;
-            self.peak = vec![DB_BOTTOM; POINTS];
-            self.reference = (0..POINTS)
-                .map(|i| -46.0 - 14.0 * i as f32 / POINTS as f32)
-                .collect();
-        }
-        self.live.clear();
-        let mut smooth = 0.0;
-        for i in 0..POINTS {
-            let x = i as f32 / (POINTS - 1) as f32;
-            let octaves = x * 1000f32.log2(); // 20 Hz .. 20 kHz
-            let freq = 20.0 * octaves.exp2();
-            let mut db = -24.0 - 4.5 * (freq / 100.0).log2().max(-2.0);
-            for k in 1..8 {
-                let f0 = 110.0 * k as f32 * (1.0 + 0.02 * (t * 0.7).sin());
-                let d = (freq / f0).log2() * 40.0;
-                db = db.max(-10.0 - 4.0 * k as f32 + 2.0 * (t * 1.3 + k as f32).sin() - d * d);
+    fn noise(&mut self) -> f32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 17;
+        self.rng ^= self.rng << 5;
+        self.rng as f32 / u32::MAX as f32 - 0.5
+    }
+
+    /// Live: harmonic tone on La3 (H1..H16) over a sloped floor. Entrée 2: a bass and pad
+    /// hump plus a presence band, overlapping the tone in some bands.
+    fn snapshot(&mut self, t: f32) -> engine::Snapshot {
+        let mut snap = engine::Snapshot::default();
+        let f0 = 220.0 * (1.0 + 0.004 * (t * 0.6).sin());
+        snap.pitch = Some(Pitch {
+            freq_hz: f0,
+            clarity: 0.95,
+        });
+        snap.compare_active = self.compare.is_some();
+        let (mut smooth_a, mut smooth_b) = (0.0, 0.0);
+        for i in 0..SPECTRUM_POINTS {
+            let x = i as f32 / (SPECTRUM_POINTS - 1) as f32;
+            let freq = F_MIN * (F_MAX / F_MIN).powf(x);
+            let octave = (freq / 1000.0).log2();
+
+            let mut live = -58.0 - 4.0 * octave;
+            for k in 1..=16 {
+                let d = (freq / (k as f32 * f0)).log2() * 55.0;
+                let level = -12.0 - 22.0 * (k as f32).log10() + 1.5 * (t * 1.3 + k as f32).sin();
+                live = live.max(level - d * d);
             }
-            // xorshift noise, lightly smoothed.
-            self.rng ^= self.rng << 13;
-            self.rng ^= self.rng >> 17;
-            self.rng ^= self.rng << 5;
-            smooth = 0.6 * smooth + 0.4 * (self.rng as f32 / u32::MAX as f32 - 0.5) * 10.0;
-            db += smooth;
-            self.live.push(db);
-            self.peak[i] = (self.peak[i] - 0.15).max(db);
+            smooth_a = 0.6 * smooth_a + 0.4 * self.noise() * 6.0;
+            live += smooth_a;
+
+            let hump = |center: f32, width: f32| (freq / center).log2() / width;
+            let pad = -22.0 - 14.0 * hump(160.0, 1.4).powi(2);
+            let presence = -34.0 - 10.0 * hump(3000.0, 0.8).powi(2);
+            let mut other = (-72.0 - 3.0 * octave).max(pad).max(presence);
+            smooth_b = 0.6 * smooth_b + 0.4 * self.noise() * 5.0;
+            other += smooth_b + 1.0 * (t * 0.9).sin();
+
+            snap.spectrum[i] = live;
+            snap.spectrum_compare[i] = other;
+            self.peak[i] = (self.peak[i] - 0.15).max(live);
         }
+        snap.spectrum_peak.copy_from_slice(&self.peak);
+        snap
     }
 }
 
 impl eframe::App for Demo {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.update_curves(ui.input(|i| i.time) as f32);
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::ANALYSIS_BG)
-                    .inner_margin(16.0),
-            )
+        let snap = self.snapshot(ui.input(|i| i.time) as f32);
+        egui::Panel::right("settings")
+            .exact_size(300.0)
+            .frame(egui::Frame::new().fill(theme::APP_BG).inner_margin(16.0))
             .show(ui, |ui| {
-                let full = ui.available_rect_before_wrap();
-                let split = full.min.y + full.height() * 0.68;
-                let main = egui::Rect::from_min_max(full.min, egui::pos2(full.max.x, split - 8.0));
-                let small = egui::Rect::from_min_max(egui::pos2(full.min.x, split + 8.0), full.max);
-                let painter = ui.painter();
-
-                for (rect, with_extras) in [(main, true), (small, false)] {
-                    for k in 0..=8 {
-                        let y = egui::lerp(rect.y_range(), k as f32 / 8.0);
-                        painter.hline(rect.x_range(), y, (1.0, theme::GRID));
-                    }
-                    for k in 0..=10 {
-                        let x = egui::lerp(rect.x_range(), k as f32 / 10.0);
-                        painter.vline(x, rect.y_range(), (1.0, theme::GRID));
-                    }
-                    spectrum::paint(
-                        painter,
-                        rect,
-                        &spectrum::Curves {
-                            live: &self.live,
-                            peak: with_extras.then_some(self.peak.as_slice()),
-                            compare: None,
-                            reference: with_extras.then_some(self.reference.as_slice()),
-                            db_top: DB_TOP,
-                            db_bottom: DB_BOTTOM,
-                        },
+                theme::panel().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    theme::panel_title(ui, "Réglages");
+                    spectrum_screen::settings_ui(
+                        ui,
+                        &mut self.settings,
+                        &mut self.view,
+                        &snap,
+                        &[(0, 1), (2, 3), (4, 4)],
+                        &mut self.compare,
                     );
-                    // Egui reference line for color comparison.
-                    painter.hline(
-                        egui::Rangef::new(rect.min.x + 8.0, rect.min.x + 80.0),
-                        rect.min.y + 12.0,
-                        (1.5, theme::SIGNAL),
+                });
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::APP_BG).inner_margin(16.0))
+            .show(ui, |ui| {
+                theme::panel().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        theme::panel_title(ui, "Spectre");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            spectrum_screen::legend(ui, &self.settings, &self.view);
+                        });
+                    });
+                    let size = egui::vec2(ui.available_width(), ui.available_height() - 8.0);
+                    spectrum_screen::plot(
+                        ui,
+                        size,
+                        &snap,
+                        &self.settings,
+                        &self.view,
+                        Notation::French,
                     );
-                }
+                });
             });
         ui.ctx().request_repaint();
     }

@@ -1,4 +1,4 @@
-//! Spectrum curves (live, peak, reference) rendered with wgpu.
+//! Spectrum curves (live, peak, reference, comparison) rendered with wgpu.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -11,11 +11,11 @@ use crate::theme::{PEAK, SIGNAL, TEXT_MUTED};
 pub struct Curves<'a> {
     /// Live signal: `SIGNAL` line with a soft glow and a gradient fill down to transparent.
     pub live: &'a [f32],
-    /// Peak hold: thin `PEAK` line.
+    /// Peak hold: thin `PEAK` line, dimmed while `compare` (also `PEAK`) is shown.
     pub peak: Option<&'a [f32]>,
     /// Frozen reference "B": dashed `TEXT_MUTED` line.
     pub reference: Option<&'a [f32]>,
-    /// Comparison input ("Entrée 2"): second solid curve with its own color and light fill.
+    /// Comparison input ("Entrée 2"): solid `PEAK` line with a light fill, no glow.
     pub compare: Option<&'a [f32]>,
     /// dB at the top and bottom edges of the rect (e.g. 0 and −96). Values outside are clamped.
     pub db_top: f32,
@@ -120,14 +120,17 @@ pub fn paint(painter: &egui::Painter, rect: egui::Rect, curves: &Curves<'_>) {
     let same_len = |c: &&[f32]| c.len() == n;
     let peak = curves.peak.filter(same_len);
     let reference = curves.reference.filter(same_len);
+    let compare = curves.compare.filter(same_len);
 
-    // Layout read by the shader: live y, peak y, reference y, reference arc length.
-    let mut data = Vec::with_capacity(4 * n);
+    // Layout read by the shader: live y, peak y, reference y, compare y, reference arc length.
+    let mut data = Vec::with_capacity(CURVE_ARRAYS * n);
     data.extend(curves.live.iter().map(y));
     data.extend(peak.unwrap_or(&[]).iter().map(y));
     data.resize(2 * n, 0.0);
     data.extend(reference.unwrap_or(&[]).iter().map(y));
     data.resize(3 * n, 0.0);
+    data.extend(compare.unwrap_or(&[]).iter().map(y));
+    data.resize(4 * n, 0.0);
     let dx = w / (n - 1) as f32;
     let mut along = 0.0;
     data.push(along);
@@ -143,10 +146,14 @@ pub fn paint(painter: &egui::Painter, rect: egui::Rect, curves: &Curves<'_>) {
             data,
             has_peak: peak.is_some(),
             has_reference: reference.is_some(),
+            has_compare: compare.is_some(),
             slot: AtomicUsize::new(usize::MAX),
         },
     ));
 }
+
+/// Float arrays of `n` values per callback (see the layout in `paint`).
+const CURVE_ARRAYS: usize = 5;
 
 /// dB to px below the top edge, clamped to `[0, h]`; NaN goes to the bottom.
 fn y_px(db: f32, db_top: f32, span: f32, h: f32) -> f32 {
@@ -163,8 +170,9 @@ struct Params {
     ppp: f32,
     n: u32,
     fill_top: f32,
-    _pad: [f32; 3],
-    colors: [[f32; 4]; 3],
+    fill_top_compare: f32,
+    _pad: [f32; 2],
+    colors: [[f32; 4]; 4],
 }
 
 /// GPU buffers for one callback; reused across frames.
@@ -225,6 +233,7 @@ struct SpectrumCallback {
     data: Vec<f32>,
     has_peak: bool,
     has_reference: bool,
+    has_compare: bool,
     /// Slot picked in `prepare`, read back in `paint`.
     slot: AtomicUsize,
 }
@@ -257,6 +266,18 @@ impl egui_wgpu::CallbackTrait for SpectrumCallback {
         }
 
         let ppp = screen.pixels_per_point;
+        let n = self.data.len() / CURVE_ARRAYS;
+        let top = |curve: usize| {
+            self.data[curve * n..(curve + 1) * n]
+                .iter()
+                .fold(f32::INFINITY, |a, &b| a.min(b))
+        };
+        // Both curves are amber: the peak line steps back while the comparison is shown.
+        let peak_color = if self.has_compare {
+            PEAK.gamma_multiply(0.45)
+        } else {
+            PEAK
+        };
         // Same rounding as the viewport egui sets before `paint`.
         let viewport =
             egui::epaint::ViewportInPixels::from_points(&self.rect, ppp, screen.size_in_pixels);
@@ -268,12 +289,16 @@ impl egui_wgpu::CallbackTrait for SpectrumCallback {
             size: [self.rect.width() * ppp, self.rect.height() * ppp],
             viewport: [viewport.width_px as f32, viewport.height_px as f32],
             ppp,
-            n: (self.data.len() / 4) as u32,
-            fill_top: self.data[..self.data.len() / 4]
-                .iter()
-                .fold(f32::INFINITY, |a, &b| a.min(b)),
-            _pad: [0.0; 3],
-            colors: [gamma_rgba(SIGNAL), gamma_rgba(PEAK), gamma_rgba(TEXT_MUTED)],
+            n: n as u32,
+            fill_top: top(0),
+            fill_top_compare: top(3),
+            _pad: [0.0; 2],
+            colors: [
+                gamma_rgba(SIGNAL),
+                gamma_rgba(peak_color),
+                gamma_rgba(TEXT_MUTED),
+                gamma_rgba(PEAK),
+            ],
         };
         queue.write_buffer(&slot.params, 0, bytemuck::bytes_of(&params));
         queue.write_buffer(&slot.data, 0, bytemuck::cast_slice(&self.data));
@@ -309,9 +334,12 @@ impl egui_wgpu::CallbackTrait for SpectrumCallback {
         };
         render_pass.set_pipeline(&res.pipeline);
         render_pass.set_bind_group(0, &slot.bind_group, &[]);
-        // The instance index selects the curve: 0 live, 1 peak, 2 reference.
-        let vertices = 0..6 * (self.data.len() / 4 - 1) as u32;
+        // The instance index selects the curve: 0 live, 1 peak, 2 reference, 3 compare.
+        let vertices = 0..6 * (self.data.len() / CURVE_ARRAYS - 1) as u32;
         render_pass.draw(vertices.clone(), 0..1);
+        if self.has_compare {
+            render_pass.draw(vertices.clone(), 3..4);
+        }
         if self.has_reference {
             render_pass.draw(vertices.clone(), 2..3);
         }

@@ -6,13 +6,20 @@ use eframe::egui::{self, Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, U
 
 use crate::engine::{AnalysisSettings, ChannelMode, F_MAX, F_MIN, SPECTRUM_POINTS, Snapshot};
 use crate::render;
-use crate::theme::{self, ANALYSIS_BG, GRID, PEAK, SIGNAL, TEXT, TEXT_MUTED, TEXT_SECONDARY, fr};
+use crate::theme::{
+    self, ALERT, ANALYSIS_BG, GRID, PEAK, SIGNAL, TEXT, TEXT_MUTED, TEXT_SECONDARY, fr,
+};
 use crate::widgets::segmented;
 
 pub const DB_TOP: f32 = 0.0;
 pub const DB_BOTTOM: f32 = -96.0;
 /// Below this YIN clarity the fundamental tag is hidden (noise, chords).
 const PITCH_LABEL_CLARITY: f32 = 0.8;
+/// Masking zones: both curves above this level and within `MASK_DB` of each other.
+const MASK_FLOOR_DB: f32 = -60.0;
+const MASK_DB: f32 = 6.0;
+const MASK_MIN_POINTS: usize = 3;
+const KEYBOARD_HEIGHT: f32 = 12.0;
 const MAJOR_FREQS: [f32; 10] = [
     20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0, 20_000.0,
 ];
@@ -116,7 +123,13 @@ pub fn plot(
     notation: Notation,
 ) {
     let (outer, response) = ui.allocate_exact_size(size, Sense::hover());
-    let bottom_margin = if view.note_markers { 38.0 } else { 20.0 };
+    // Frequency labels, then the keyboard, then the octave names under it.
+    let keyboard_space = if view.keyboard {
+        KEYBOARD_HEIGHT + 4.0
+    } else {
+        0.0
+    };
+    let bottom_margin = 20.0 + keyboard_space + if view.note_markers { 18.0 } else { 0.0 };
     let plot = Rect::from_min_max(
         outer.min + vec2(34.0, 4.0),
         outer.max - vec2(14.0, bottom_margin),
@@ -161,6 +174,40 @@ pub fn plot(
         db -= 12.0;
     }
 
+    let compare = snap.compare_active.then_some(&snap.spectrum_compare[..]);
+    let legend_left = if let Some(compare) = compare {
+        let x = |i: f32| {
+            let t = i / (SPECTRUM_POINTS - 1) as f32;
+            (plot.left() + t * plot.width()).clamp(plot.left(), plot.right())
+        };
+        for (start, end) in masking_runs(&snap.spectrum, compare) {
+            let band =
+                Rect::from_x_y_ranges(x(start as f32 - 0.5)..=x(end as f32 + 0.5), plot.y_range());
+            painter.rect_filled(band, 0, ALERT.gamma_multiply(0.07));
+            painter.rect_filled(
+                band.with_min_y(plot.bottom() - 3.0),
+                0,
+                ALERT.gamma_multiply(0.7),
+            );
+        }
+        plot_legend(
+            &painter,
+            plot,
+            &[(PEAK, "Entrée 2", false), (ALERT, "Masquage", true)],
+        )
+    } else {
+        plot.right()
+    };
+
+    let f0 = snap
+        .pitch
+        .filter(|p| p.clarity >= PITCH_LABEL_CLARITY)
+        .map(|p| p.freq_hz)
+        .filter(|f| (F_MIN..F_MAX).contains(f));
+    if let Some(f0) = f0.filter(|_| view.harmonics) {
+        harmonic_markers(&painter, plot, f0, legend_left);
+    }
+
     render::spectrum::paint(
         &painter,
         plot,
@@ -168,14 +215,27 @@ pub fn plot(
             live: &snap.spectrum,
             peak: settings.peak_hold.then_some(&snap.spectrum_peak[..]),
             reference: view.reference.as_deref().map(|r| &r[..]),
-            compare: None,
+            compare,
             db_top: DB_TOP,
             db_bottom: DB_BOTTOM,
         },
     );
 
+    let hover = response.hover_pos().filter(|p| plot.contains(*p));
+    if view.keyboard {
+        let midi = |f: f32| notes::nearest_note(f, view.a4_hz).midi;
+        keyboard(
+            &painter,
+            plot,
+            plot.bottom() + 18.0,
+            view.a4_hz,
+            f0.map(midi),
+            hover.map(|p| midi(x_to_freq(plot, p.x))),
+        );
+    }
+
     if view.note_markers {
-        let y = plot.bottom() + 20.0;
+        let y = plot.bottom() + 20.0 + keyboard_space;
         for octave in 1..=8 {
             let f = notes::midi_to_hz((12 * (octave + 1)) as f32, view.a4_hz);
             let x = freq_to_x(plot, f);
@@ -194,11 +254,7 @@ pub fn plot(
         }
     }
 
-    let f0 = snap
-        .pitch
-        .filter(|p| p.clarity >= PITCH_LABEL_CLARITY)
-        .map(|p| p.freq_hz);
-    if let Some(f0) = f0.filter(|f| (F_MIN..F_MAX).contains(f)) {
+    if let Some(f0) = f0 {
         let x = freq_to_x(plot, f0);
         let y = db_to_y(plot, curve_at(&snap.spectrum, f0));
         painter.circle_filled(pos2(x, y), 3.0, SIGNAL);
@@ -213,7 +269,7 @@ pub fn plot(
         );
     }
 
-    if let Some(pos) = response.hover_pos().filter(|p| plot.contains(*p)) {
+    if let Some(pos) = hover {
         let f = x_to_freq(plot, pos.x);
         let level = curve_at(&snap.spectrum, f);
         let y = db_to_y(plot, level);
@@ -229,6 +285,126 @@ pub fn plot(
         );
         tag(&painter, pos2(pos.x, pos.y - 16.0), &text, TEXT, plot);
     }
+}
+
+/// Index ranges (inclusive) where both curves are loud and close: one may mask the other.
+/// Runs less than `MASK_MIN_POINTS` apart are merged and shorter ones dropped (noise).
+fn masking_runs(a: &[f32], b: &[f32]) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (i, (&a, &b)) in a.iter().zip(b).enumerate() {
+        if a > MASK_FLOOR_DB && b > MASK_FLOOR_DB && (a - b).abs() <= MASK_DB {
+            match runs.last_mut() {
+                Some(run) if i - run.1 <= MASK_MIN_POINTS => run.1 = i,
+                _ => runs.push((i, i)),
+            }
+        }
+    }
+    runs.retain(|&(start, end)| end - start + 1 >= MASK_MIN_POINTS);
+    runs
+}
+
+/// Faint lines at H2..H16 of `f0`; "Hk" labels where they fit left of `label_limit`.
+fn harmonic_markers(painter: &egui::Painter, plot: Rect, f0: f32, label_limit: f32) {
+    let line = Stroke::new(1.0, TEXT_MUTED.gamma_multiply(0.22));
+    let mut labels_right = plot.left();
+    for k in 2..=16 {
+        let f = k as f32 * f0;
+        if f > F_MAX {
+            break;
+        }
+        let x = freq_to_x(plot, f);
+        let galley = painter.layout_no_wrap(format!("H{k}"), theme::mono(9.0), TEXT_MUTED);
+        let half = galley.size().x / 2.0;
+        let mut top = plot.top();
+        if x - half > labels_right + 4.0 && x + half < label_limit - 6.0 {
+            painter.galley(pos2(x - half, plot.top() + 3.0), galley, TEXT_MUTED);
+            labels_right = x + half;
+            top += 15.0;
+        }
+        painter.vline(x, top..=plot.bottom(), line);
+    }
+}
+
+fn is_black_key(midi: i32) -> bool {
+    matches!(midi.rem_euclid(12), 1 | 3 | 6 | 8 | 10)
+}
+
+/// Piano strip at `top`, keys on the plot's log-frequency axis; detected key in `SIGNAL`.
+fn keyboard(
+    painter: &egui::Painter,
+    plot: Rect,
+    top: f32,
+    a4_hz: f32,
+    detected: Option<i32>,
+    hovered: Option<i32>,
+) {
+    let strip = Rect::from_x_y_ranges(plot.x_range(), top..=top + KEYBOARD_HEIGHT);
+    let painter = painter.with_clip_rect(strip.intersect(painter.clip_rect()));
+    let x = |midi: f32| freq_to_x(plot, notes::midi_to_hz(midi, a4_hz));
+    // Too narrow for real keys: plain semitone slots, octaves marked at each C.
+    let detailed = x(1.0) - x(0.0) >= 3.0;
+    let black = |m: i32| detailed && is_black_key(m);
+    let gap = Stroke::new(1.0, ANALYSIS_BG);
+    let color = |m: i32, base: Color32| {
+        if Some(m) == detected {
+            SIGNAL
+        } else if Some(m) == hovered {
+            // One step lighter than the key itself.
+            TEXT_MUTED.gamma_multiply(if black(m) { 0.45 } else { 0.85 })
+        } else {
+            base
+        }
+    };
+    painter.rect_filled(strip, 2, TEXT_MUTED.gamma_multiply(0.55));
+
+    let first = notes::nearest_note(F_MIN, a4_hz).midi - 1;
+    let last = notes::nearest_note(F_MAX, a4_hz).midi + 1;
+    for m in [hovered, detected].into_iter().flatten() {
+        if !black(m) {
+            // A white key reaches the middle of its black neighbors.
+            let left = if black(m - 1) { -1.0 } else { -0.5 };
+            let right = if black(m + 1) { 1.0 } else { 0.5 };
+            let span = x(m as f32 + left)..=x(m as f32 + right);
+            painter.rect_filled(
+                Rect::from_x_y_ranges(span, strip.y_range()),
+                1,
+                color(m, SIGNAL),
+            );
+        }
+    }
+    for m in first..=last {
+        let mf = m as f32;
+        if black(m) {
+            painter.vline(x(mf), strip.y_range(), gap);
+            let key =
+                Rect::from_x_y_ranges(x(mf - 0.5)..=x(mf + 0.5), top..=top + KEYBOARD_HEIGHT * 0.6);
+            painter.rect_filled(key, 1, color(m, ANALYSIS_BG));
+        } else if detailed && !black(m + 1) || !detailed && m.rem_euclid(12) == 11 {
+            painter.vline(x(mf + 0.5), strip.y_range(), gap);
+        }
+    }
+}
+
+/// Swatches right-aligned at the top of the plot (`band`: filled box instead of a line);
+/// returns their left edge.
+fn plot_legend(painter: &egui::Painter, plot: Rect, items: &[(Color32, &str, bool)]) -> f32 {
+    let y = plot.top() + 10.0;
+    let mut x = plot.right() - 8.0;
+    for &(color, text, band) in items.iter().rev() {
+        let font = egui::FontId::proportional(11.0);
+        let galley = painter.layout_no_wrap(text.to_owned(), font, TEXT_SECONDARY);
+        x -= galley.size().x;
+        painter.galley(pos2(x, y - galley.size().y / 2.0), galley, TEXT_SECONDARY);
+        x -= 18.0;
+        let swatch = Rect::from_min_max(pos2(x, y - 4.0), pos2(x + 14.0, y + 4.0));
+        if band {
+            painter.rect_filled(swatch, 2, color.gamma_multiply(0.35));
+        } else {
+            painter.hline(swatch.x_range(), y, Stroke::new(1.5, color));
+        }
+        x -= 12.0;
+    }
+    x
 }
 
 /// Small rounded label centered above `anchor`, kept inside `bounds`.
@@ -260,32 +436,45 @@ pub fn settings_ui(
     pairs: &[(u16, u16)],
     compare: &mut Option<(u16, u16)>,
 ) -> SettingsActions {
-    let _ = (pairs, &compare);
     let mut actions = SettingsActions::default();
     let mut changed = false;
 
     label(ui, "Taille FFT");
-    changed |= segmented(
+    // `None` is the multi-resolution mode.
+    let mut size = (!settings.multi_resolution).then_some(settings.fft_size);
+    if segmented(
         ui,
-        &mut settings.fft_size,
+        &mut size,
         &[
-            (2048, "2048"),
-            (4096, "4096"),
-            (8192, "8192"),
-            (16_384, "16384"),
+            (None, "Multi"),
+            (Some(2048), "2048"),
+            (Some(4096), "4096"),
+            (Some(8192), "8192"),
+            (Some(16_384), "16384"),
         ],
-    );
-    let rate = snap.sample_rate as f32;
-    let resolution = rate / settings.fft_size as f32;
-    let window_ms = settings.fft_size as f32 / rate * 1000.0;
-    ui.label(
-        RichText::new(format!(
+    ) {
+        changed = true;
+        settings.multi_resolution = size.is_none();
+        if let Some(size) = size {
+            settings.fft_size = size;
+        }
+    }
+    let text = if settings.multi_resolution {
+        "16384 / 4096 / 1024 points\nselon la bande".to_owned()
+    } else {
+        let rate = snap.sample_rate as f32;
+        let resolution = rate / settings.fft_size as f32;
+        let window_ms = settings.fft_size as f32 / rate * 1000.0;
+        format!(
             "Résolution {} Hz · fenêtre {} ms",
             fr(f64::from(resolution), 1),
             fr(f64::from(window_ms), 0)
-        ))
-        .font(theme::mono(11.0))
-        .color(TEXT_MUTED),
+        )
+    };
+    ui.label(
+        RichText::new(text)
+            .font(theme::mono(11.0))
+            .color(TEXT_MUTED),
     );
 
     label(ui, "Fenêtre");
@@ -332,6 +521,21 @@ pub fn settings_ui(
         ],
     );
 
+    label(ui, "Comparaison");
+    let selected = compare.map_or_else(|| "Aucune".to_owned(), pair_label);
+    egui::ComboBox::from_id_salt("spectrum_compare")
+        .selected_text(selected)
+        .width(140.0)
+        .show_ui(ui, |ui| {
+            for option in std::iter::once(None).chain(pairs.iter().copied().map(Some)) {
+                let text = option.map_or_else(|| "Aucune".to_owned(), pair_label);
+                if ui.selectable_label(*compare == option, text).clicked() && *compare != option {
+                    *compare = option;
+                    actions.compare_changed = true;
+                }
+            }
+        });
+
     label(ui, "Moyennage");
     changed |= ui
         .add(
@@ -352,6 +556,8 @@ pub fn settings_ui(
         }
     });
     ui.checkbox(&mut view.note_markers, "Repères de notes");
+    ui.checkbox(&mut view.harmonics, "Harmoniques");
+    ui.checkbox(&mut view.keyboard, "Clavier");
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -365,6 +571,15 @@ pub fn settings_ui(
 
     actions.settings_changed = changed;
     actions
+}
+
+/// Same wording as the input pair selector of the top bar.
+fn pair_label((l, r): (u16, u16)) -> String {
+    if l == r {
+        format!("Entrée {} (mono)", l + 1)
+    } else {
+        format!("Entrées {}-{}", l + 1, r + 1)
+    }
 }
 
 fn label(ui: &mut Ui, text: &str) {
@@ -391,4 +606,23 @@ fn swatch(ui: &mut Ui, color: Color32, text: &str) {
         .hline(rect.x_range(), rect.center().y, Stroke::new(2.0, color));
     ui.label(RichText::new(text).size(11.0).color(TEXT_SECONDARY));
     ui.add_space(8.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::masking_runs;
+
+    #[test]
+    fn masking_needs_both_loud_and_close() {
+        // Masked at 0, 1, 2, 4 (6 dB apart) and 9; 3 is too far apart, 5..8 too quiet.
+        let a = [-20.0; 12];
+        let mut b = [-40.0; 12];
+        b[..3].fill(-22.0);
+        b[4] = -26.0;
+        b[5..9].fill(-80.0);
+        b[9] = -21.0;
+        // The one-point gap at 3 is bridged, the lone point 9 dropped.
+        assert_eq!(masking_runs(&a, &b), vec![(0, 4)]);
+        assert!(masking_runs(&[-70.0; 3], &[-70.0; 3]).is_empty());
+    }
 }
