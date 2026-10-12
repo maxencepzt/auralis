@@ -21,7 +21,7 @@ mod theme;
 mod widgets;
 // Inline `mod render { #[path] }` resolves through examples/render/, which only Windows tolerates.
 mod render {
-    pub use super::render_spectrum as spectrum;
+    pub(crate) use super::render_spectrum as spectrum;
 }
 
 use auralis_dsp::notes::Notation;
