@@ -19,8 +19,10 @@ use crate::settings::{self, Settings};
 use crate::theme::{self, ALERT, BORDER, PEAK, SIGNAL, TEXT, TEXT_MUTED, TEXT_SECONDARY, fr};
 use crate::widgets;
 
-/// How long a top-bar status message stays.
+/// How long a status message (recording result) stays.
 const TOAST_DURATION: Duration = Duration::from_secs(6);
+/// Space kept for the live indicator, record, freeze and settings buttons.
+const TOP_BAR_RIGHT_WIDTH: f32 = 340.0;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -275,12 +277,18 @@ impl AuralisApp {
             self.input_selector(ui);
             self.pair_selector(ui, status);
             self.buffer_selector(ui, status);
-            if let Status::Running(info) = status {
+            // Chips are dropped when the window is too narrow for them and the right-hand group.
+            let room = ui.available_width() - TOP_BAR_RIGHT_WIDTH;
+            if let Status::Running(info) = status
+                && room > 80.0
+            {
                 chip(
                     ui,
                     &format!("{} kHz", fr(f64::from(info.sample_rate) / 1000.0, 1)),
                 );
-                if let Some(frames) = info.buffer_frames {
+                if let Some(frames) = info.buffer_frames
+                    && room > 240.0
+                {
                     let ms = f64::from(frames) * 1000.0 / f64::from(info.sample_rate);
                     chip(ui, &format!("{frames} éch. · {} ms", fr(ms, 1)));
                 }
@@ -303,11 +311,6 @@ impl AuralisApp {
                 if record.clicked() {
                     let _ = self.engine.commands.send(Command::SaveRecording);
                     self.toast = Some(("Enregistrement…".into(), TEXT_MUTED, Instant::now()));
-                }
-                if let Some((text, color, at)) = &self.toast
-                    && at.elapsed() < TOAST_DURATION
-                {
-                    ui.label(RichText::new(text).size(11.0).color(*color));
                 }
                 let freeze = if self.frozen {
                     "▶ Reprendre"
@@ -845,6 +848,17 @@ impl eframe::App for AuralisApp {
                 }
             });
 
+        if let Some((text, color, at)) = &self.toast
+            && at.elapsed() < TOAST_DURATION
+        {
+            egui::Area::new(egui::Id::new("toast"))
+                .anchor(egui::Align2::RIGHT_TOP, vec2(-16.0, 60.0))
+                .show(ui.ctx(), |ui| {
+                    theme::panel().show(ui, |ui| {
+                        ui.label(RichText::new(text).color(*color));
+                    });
+                });
+        }
         self.autosave(ui);
 
         // Continuous repaint while audio flows; otherwise just poll the status.
