@@ -21,7 +21,12 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Auralis")
             .with_inner_size([1360.0, 840.0])
-            .with_min_inner_size([960.0, 600.0]),
+            .with_min_inner_size([960.0, 600.0])
+            .with_icon(egui::IconData {
+                rgba: include_bytes!("../assets/icon-256.rgba").to_vec(),
+                width: 256,
+                height: 256,
+            }),
         renderer: eframe::Renderer::Wgpu,
         // One queued frame instead of two: a frame less between sound and screen.
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {

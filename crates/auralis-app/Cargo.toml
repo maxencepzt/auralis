@@ -24,3 +24,6 @@ sysinfo.workspace = true
 [features]
 # ASIO drivers on Windows, alongside WASAPI (needs libclang to build).
 asio = ["auralis-audio/asio"]
+
+[build-dependencies]
+embed-resource = "3.0.12"
